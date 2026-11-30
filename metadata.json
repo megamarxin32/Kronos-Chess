@@ -1,0 +1,6 @@
+{
+  "name": "Kronos Chess Studio",
+  "description": "Plataforma minimalista para diseñar, probar contra IA de 15 niveles y jugar en línea variantes personalizadas de ajedrez.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

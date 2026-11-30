@@ -1,0 +1,145 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'backupIntervalHours', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'backupIntervalHours', 'lastBackupAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64
+        && data.backupIntervalHours is number && data.backupIntervalHours >= 1 && data.backupIntervalHours <= 24
+        && (!('lastBackupAt' in data) || data.lastBackupAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserVariant(data, userId, variantId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'width', 'height', 'payload', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'description', 'category', 'width', 'height', 'payload', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == variantId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 80
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 32))
+        && data.width is number && data.width >= 4 && data.width <= 12
+        && data.height is number && data.height >= 4 && data.height <= 12
+        && data.payload is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBackupSnapshot(data, userId, backupId) {
+      return data.keys().hasAll(['backupId', 'ownerId', 'variantCount', 'summary', 'variantIds', 'createdAt'])
+        && data.keys().hasOnly(['backupId', 'ownerId', 'variantCount', 'summary', 'variantIds', 'createdAt'])
+        && data.backupId is string && data.backupId == backupId && isValidId(data.backupId)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.variantCount is number && data.variantCount >= 0 && data.variantCount <= 40
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 200
+        && data.variantIds is list && data.variantIds.size() <= 40
+        && (data.variantIds.size() == 0 || data.variantIds[0] is string)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPublicVariant(data, variantId) {
+      return data.keys().hasAll(['id', 'ownerId', 'authorName', 'title', 'width', 'height', 'payload', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'authorName', 'title', 'description', 'category', 'width', 'height', 'payload', 'createdAt'])
+        && data.id is string && data.id == variantId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 80
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 32))
+        && data.width is number && data.width >= 4 && data.width <= 12
+        && data.height is number && data.height >= 4 && data.height <= 12
+        && data.payload is map
+        && data.createdAt is timestamp;
+    }
+
+    // Startup connection check document
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // Private User Profile & Cloud Backups
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'backupIntervalHours', 'lastBackupAt', 'updatedAt']);
+
+      match /variants/{variantId} {
+        allow list: if isOwner(userId);
+        allow get: if isValidId(variantId) && isOwner(userId);
+        allow create: if isValidId(variantId) && isOwner(userId)
+          && isValidUserVariant(incoming(), userId, variantId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(variantId) && isOwner(userId)
+          && isValidUserVariant(incoming(), userId, variantId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'width', 'height', 'payload', 'updatedAt']);
+        allow delete: if isValidId(variantId) && isOwner(userId);
+      }
+
+      match /backups/{backupId} {
+        allow list: if isOwner(userId);
+        allow get: if isValidId(backupId) && isOwner(userId);
+        allow create: if isValidId(backupId) && isOwner(userId)
+          && isValidBackupSnapshot(incoming(), userId, backupId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time;
+        allow delete: if isValidId(backupId) && isOwner(userId);
+      }
+    }
+
+    // Community Shared Variants
+    match /publicVariants/{variantId} {
+      allow list: if true;
+      allow get: if isValidId(variantId);
+      allow create: if isValidId(variantId) && isSignedIn()
+        && isValidPublicVariant(incoming(), variantId)
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(variantId) && isSignedIn()
+        && existing().ownerId == request.auth.uid
+        && isValidPublicVariant(incoming(), variantId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'title', 'description', 'category', 'width', 'height', 'payload']);
+      allow delete: if isValidId(variantId) && isSignedIn()
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}
