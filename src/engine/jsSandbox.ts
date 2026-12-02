@@ -20,6 +20,21 @@ export interface SandboxBoardContext {
   color: 'w' | 'b';
   hasMoved: boolean;
   turnNumber: number;
+  // 15 new code variables & helpers
+  enemyCount: number;
+  allyCount: number;
+  capturedCount: number;
+  materialDiff: number;
+  onBackRank: boolean;
+  onCenter: boolean;
+  onEdge: boolean;
+  tileType: string;
+  royalRow: number;
+  royalCol: number;
+  distance: (r1: number, c1: number, r2: number, c2: number) => number;
+  hasShield: (r: number, c: number) => boolean;
+  isFrozen: (r: number, c: number) => boolean;
+  pieceValue: (r: number, c: number) => number;
   inBounds: (r: number, c: number) => boolean;
   isEmpty: (r: number, c: number) => boolean;
   isEnemy: (r: number, c: number) => boolean;
@@ -30,6 +45,32 @@ export interface SandboxBoardContext {
   pieceAt: (r: number, c: number) => { defId: string; color: 'w' | 'b'; isRoyal: boolean } | null;
   addMoveTo: (r: number, c: number, action?: SpecialMoveAction) => void;
 }
+
+export interface CodeVariableDoc {
+  name: string;
+  snippet: string;
+  kind: 'variable' | 'funcion';
+  description: string;
+}
+
+export const SANDBOX_CODE_VARIABLES: CodeVariableDoc[] = [
+  { name: 'ctx.row / ctx.col', snippet: 'ctx.row', kind: 'variable', description: 'Fila y columna actual de la pieza.' },
+  { name: 'ctx.enemyCount', snippet: 'ctx.enemyCount', kind: 'variable', description: 'Cantidad de piezas enemigas vivas en el tablero.' },
+  { name: 'ctx.allyCount', snippet: 'ctx.allyCount', kind: 'variable', description: 'Cantidad de piezas aliadas vivas en el tablero.' },
+  { name: 'ctx.capturedCount', snippet: 'ctx.capturedCount', kind: 'variable', description: 'Número de capturas realizadas por esta pieza.' },
+  { name: 'ctx.materialDiff', snippet: 'ctx.materialDiff', kind: 'variable', description: 'Ventaja material propia en centipawns (+ o -).' },
+  { name: 'ctx.onBackRank', snippet: 'ctx.onBackRank', kind: 'variable', description: 'Verdadero si la pieza está en la fila de coronación rival.' },
+  { name: 'ctx.onCenter', snippet: 'ctx.onCenter', kind: 'variable', description: 'Verdadero si ocupa el cuadrante central del tablero.' },
+  { name: 'ctx.onEdge', snippet: 'ctx.onEdge', kind: 'variable', description: 'Verdadero si toca cualquier borde exterior del tablero.' },
+  { name: 'ctx.tileType', snippet: 'ctx.tileType', kind: 'variable', description: 'Tipo de casilla bajo la pieza (normal, boost, sanctuary, ice...).' },
+  { name: 'ctx.royalRow / royalCol', snippet: 'ctx.royalRow', kind: 'variable', description: 'Coordenadas actuales de tu Rey aliado (-1 si no hay).' },
+  { name: 'ctx.turnNumber', snippet: 'ctx.turnNumber', kind: 'variable', description: 'Número de turno actual de la partida.' },
+  { name: 'ctx.distance(r1,c1,r2,c2)', snippet: 'ctx.distance(ctx.row, ctx.col, ctx.royalRow, ctx.royalCol)', kind: 'funcion', description: 'Distancia Chebyshev máxima entre dos casillas.' },
+  { name: 'ctx.hasShield(r, c)', snippet: 'ctx.hasShield(ctx.row - 1, ctx.col)', kind: 'funcion', description: 'Comprueba si la pieza en (r, c) posee escudo activo.' },
+  { name: 'ctx.isFrozen(r, c)', snippet: 'ctx.isFrozen(ctx.row - 1, ctx.col)', kind: 'funcion', description: 'Comprueba si la pieza en (r, c) está congelada.' },
+  { name: 'ctx.pieceValue(r, c)', snippet: 'ctx.pieceValue(ctx.row - 1, ctx.col)', kind: 'funcion', description: 'Devuelve el valor base en centipawns de la pieza en (r, c).' },
+  { name: 'ctx.addTrample(dr, dc, max)', snippet: 'ctx.addTrample(-1, 0, 4);', kind: 'funcion', description: 'Embestida: salta 1 enemigo y aterriza detrás.' },
+];
 
 const DIRECTION_VECTORS: Record<Exclude<DirectionGroup, 'custom'>, [number, number][]> = {
   orthogonal: [
@@ -125,21 +166,45 @@ export function getVectorsForBlock(block: MovementBlock, color: 'w' | 'b'): [num
 export function compileBlocksToJs(piece: Pick<PieceDefinition, 'name' | 'blocks' | 'abilities'>): string {
   const lines: string[] = [
     `// Código sincronizado para ${piece.name || 'Pieza Personalizada'}`,
-    `// API disponible: ctx.addStep(dr, dc, cond), ctx.addLeap(dr, dc, cond),`,
-    `// ctx.addSlide(dr, dc, maxDist, cond), ctx.addHop(dr, dc, maxDist),`,
-    `// ctx.addRanged(dr, dc, maxDist), ctx.addSwap(dr, dc, maxDist)`,
+    `// Variables: ctx.enemyCount, ctx.allyCount, ctx.capturedCount, ctx.materialDiff, ctx.onCenter, ctx.onEdge, ctx.onBackRank, ctx.tileType`,
+    `// Acciones: ctx.addStep, ctx.addLeap, ctx.addSlide, ctx.addHop, ctx.addGrasshopper, ctx.addNightrider, ctx.addRanged, ctx.addSwap, ctx.addTrample`,
     `function getMoves(ctx) {`,
   ];
 
-  if (piece.blocks.length === 0) {
-    lines.push(`  // Añade bloques de movimiento o escribe tu propia lógica`);
+  const activeBlocks = piece.blocks.filter((b) => b.enabled !== false);
+  if (activeBlocks.length === 0) {
+    lines.push(`  // Añade bloques Scratch o escribe tu propia lógica`);
   }
 
-  for (const b of piece.blocks) {
+  for (const b of activeBlocks) {
     const condStr = b.condition !== 'always' ? `'${b.condition}'` : `'always'`;
     const rangeStr = b.maxRange === 0 ? '0' : String(b.maxRange);
     const dirComment = b.label || `${b.kind} · ${b.directions}`;
-    lines.push(`  // ${dirComment}`);
+    lines.push(`  // Bloque: ${dirComment}`);
+
+    if (b.kind === 'after_capture') {
+      lines.push(
+        `  // [Evento Después de Comer] ${b.afterCaptureEffect || 'gain_shield'} (radio=${b.effectRadius || 1}, dur=${b.effectDuration || 1}, obj=${b.effectTarget || 'enemies'})`
+      );
+      continue;
+    }
+
+    if (b.kind === 'special_ability') {
+      lines.push(
+        `  // [Habilidad Especial] ${b.specialAbilityEffect || 'shield_armor'} (alcance=${b.maxRange || 2}, cargas=${b.effectDuration || 1})`
+      );
+      if (b.specialAbilityEffect === 'ranged_shot') {
+        const vecs = b.directions === 'diagonal' ? '[[-1,-1],[-1,1],[1,-1],[1,1]]' : '[[-1,0],[1,0],[0,-1],[0,1]]';
+        lines.push(`  for (const [dr, dc] of ${vecs}) { ctx.addRanged(dr, dc, ${b.maxRange || 3}); }`);
+      } else if (b.specialAbilityEffect === 'swap_ally') {
+        lines.push(
+          `  for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]]) { ctx.addSwap(dr, dc, ${b.maxRange || 2}); }`
+        );
+      } else if (b.specialAbilityEffect === 'trample_enemies') {
+        lines.push(`  for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1]]) { ctx.addTrample(dr, dc, ${b.maxRange || 4}); }`);
+      }
+      continue;
+    }
 
     const vectors =
       b.directions === 'custom'
@@ -149,7 +214,8 @@ export function compileBlocksToJs(piece: Pick<PieceDefinition, 'name' | 'blocks'
     const isDirectional =
       b.directions === 'forward' ||
       b.directions === 'backward' ||
-      b.directions === 'forward_diagonal';
+      b.directions === 'forward_diagonal' ||
+      b.directions === 'custom';
 
     if (b.kind === 'pawn_march') {
       lines.push(`  const f = ctx.color === 'w' ? -1 : 1;`);
@@ -174,6 +240,38 @@ export function compileBlocksToJs(piece: Pick<PieceDefinition, 'name' | 'blocks'
       continue;
     }
 
+    if (b.kind === 'edge_slide') {
+      lines.push(`  if (ctx.onEdge) {`);
+      lines.push(`    for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1]]) { ctx.addSlide(dr, dc, ${rangeStr}, ${condStr}); }`);
+      lines.push(`  }`);
+      continue;
+    }
+
+    if (b.kind === 'royal_escort') {
+      lines.push(`  if (ctx.royalRow >= 0 && ctx.distance(ctx.row, ctx.col, ctx.royalRow, ctx.royalCol) <= ${Math.max(1, b.maxRange || 2)}) {`);
+      lines.push(`    for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]]) { ctx.addStep(dr, dc, ${condStr}); }`);
+      lines.push(`  }`);
+      continue;
+    }
+
+    if (b.kind === 'conditional_leap') {
+      lines.push(`  if (ctx.onCenter || ctx.materialDiff < 0) {`);
+      lines.push(`    for (const [dr, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) { ctx.addLeap(dr, dc, ${condStr}); }`);
+      lines.push(`  }`);
+      continue;
+    }
+
+    if (b.kind === 'crooked_slide') {
+      lines.push(`  const f = ctx.color === 'w' ? -1 : 1;`);
+      lines.push(`  const lim = ${b.maxRange <= 0 ? 4 : b.maxRange};`);
+      lines.push(`  for (let s = 1; s <= lim; s++) {`);
+      lines.push(`    const dc = s % 2 === 1 ? 1 : -1;`);
+      lines.push(`    ctx.addStep(f * s, s % 2 === 1 ? 1 : 0, ${condStr});`);
+      lines.push(`    ctx.addStep(f * s, -dc, ${condStr});`);
+      lines.push(`  }`);
+      continue;
+    }
+
     if (isDirectional) {
       lines.push(`  const dir = ctx.color === 'w' ? 1 : -1;`);
     }
@@ -191,7 +289,7 @@ export function compileBlocksToJs(piece: Pick<PieceDefinition, 'name' | 'blocks'
       lines.push(`    ctx.addStep(dr, dc, ${condStr});`);
     } else if (b.kind === 'cannon_hop') {
       lines.push(`    ctx.addHop(dr, dc, ${rangeStr});`);
-    } else if (b.kind === 'grasshopper') {
+    } else if (b.kind === 'grasshopper' || b.kind === 'diagonal_hop') {
       lines.push(`    ctx.addGrasshopper(dr, dc, ${rangeStr});`);
     } else if (b.kind === 'nightrider') {
       lines.push(`    ctx.addNightrider(dr, dc, ${rangeStr});`);
@@ -199,6 +297,8 @@ export function compileBlocksToJs(piece: Pick<PieceDefinition, 'name' | 'blocks'
       lines.push(`    ctx.addRanged(dr, dc, ${rangeStr || 3});`);
     } else if (b.kind === 'swap_ally') {
       lines.push(`    ctx.addSwap(dr, dc, ${rangeStr || 3});`);
+    } else if (b.kind === 'trample') {
+      lines.push(`    ctx.addTrample(dr, dc, ${rangeStr || 4});`);
     }
     lines.push(`  }`);
   }
@@ -207,14 +307,14 @@ export function compileBlocksToJs(piece: Pick<PieceDefinition, 'name' | 'blocks'
     lines.push(`  // Habilidades activas: ${piece.abilities.join(', ')}`);
   }
 
-  if (piece.abilities.includes('ranged_shot') && !piece.blocks.some((b) => b.kind === 'ranged_strike')) {
+  if (piece.abilities.includes('ranged_shot') && !activeBlocks.some((b) => b.kind === 'ranged_strike')) {
     lines.push(`  // Disparo a distancia ortogonal (hasta 3 casillas sin moverse)`);
     lines.push(`  for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1]]) {`);
     lines.push(`    ctx.addRanged(dr, dc, 3);`);
     lines.push(`  }`);
   }
 
-  if (piece.abilities.includes('swap_ally') && !piece.blocks.some((b) => b.kind === 'swap_ally')) {
+  if (piece.abilities.includes('swap_ally') && !activeBlocks.some((b) => b.kind === 'swap_ally')) {
     lines.push(`  // Transposición con aliado cercano (radio 2)`);
     lines.push(`  for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]]) {`);
     lines.push(`    ctx.addSwap(dr, dc, 2);`);
@@ -824,6 +924,14 @@ export function evaluatePieceJs(
     if (cond === 'capture_only') return boardCtx.isEnemy(r, c) && !boardCtx.isSanctuary(r, c);
     if (cond === 'first_move_only') return !boardCtx.hasMoved;
     if (cond === 'on_special_tile') return boardCtx.tileAt(boardCtx.row, boardCtx.col) !== 'normal';
+    if (cond === 'after_move_3') return boardCtx.turnNumber >= 3;
+    if (cond === 'low_material') return boardCtx.materialDiff < 0;
+    if (cond === 'enemy_adjacent') {
+      for (const [ar, ac] of [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]]) {
+        if (boardCtx.isEnemy(boardCtx.row + ar, boardCtx.col + ac)) return true;
+      }
+      return false;
+    }
     return true;
   };
 
@@ -835,6 +943,20 @@ export function evaluatePieceJs(
     color: boardCtx.color,
     hasMoved: boardCtx.hasMoved,
     turnNumber: boardCtx.turnNumber,
+    enemyCount: boardCtx.enemyCount,
+    allyCount: boardCtx.allyCount,
+    capturedCount: boardCtx.capturedCount,
+    materialDiff: boardCtx.materialDiff,
+    onBackRank: boardCtx.onBackRank,
+    onCenter: boardCtx.onCenter,
+    onEdge: boardCtx.onEdge,
+    tileType: boardCtx.tileType,
+    royalRow: boardCtx.royalRow,
+    royalCol: boardCtx.royalCol,
+    distance: (r1: number, c1: number, r2: number, c2: number) => boardCtx.distance(r1, c1, r2, c2),
+    hasShield: (r: number, c: number) => boardCtx.hasShield(r, c),
+    isFrozen: (r: number, c: number) => boardCtx.isFrozen(r, c),
+    pieceValue: (r: number, c: number) => boardCtx.pieceValue(r, c),
     inBounds: (r: number, c: number) => boardCtx.inBounds(r, c),
     isEmpty: (r: number, c: number) => boardCtx.isEmpty(r, c),
     isEnemy: (r: number, c: number) => boardCtx.isEnemy(r, c),
@@ -970,6 +1092,28 @@ export function evaluatePieceJs(
         if (!boardCtx.inBounds(nr, nc) || boardCtx.isVoid(nr, nc)) break;
         if (boardCtx.isAlly(nr, nc)) {
           pushMove(nr, nc, 'swap');
+        }
+      }
+    },
+    addTrample: (dr: number, dc: number, maxDist = 4) => {
+      if (dr === 0 && dc === 0) return;
+      const limit = maxDist <= 0 ? Math.max(boardCtx.width, boardCtx.height) : maxDist;
+      let jumpedEnemy = false;
+      for (let step = 1; step <= limit; step++) {
+        const nr = boardCtx.row + dr * step;
+        const nc = boardCtx.col + dc * step;
+        if (!boardCtx.inBounds(nr, nc) || boardCtx.isVoid(nr, nc)) break;
+        if (boardCtx.isEmpty(nr, nc)) {
+          pushMove(nr, nc, 'normal');
+        } else if (boardCtx.isAlly(nr, nc)) {
+          break;
+        } else if (boardCtx.isEnemy(nr, nc)) {
+          if (!boardCtx.isSanctuary(nr, nc)) pushMove(nr, nc, 'capture');
+          if (!jumpedEnemy) {
+            jumpedEnemy = true;
+          } else {
+            break;
+          }
         }
       }
     },

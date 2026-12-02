@@ -390,9 +390,9 @@ export const PlayArenaView: React.FC<Props> = ({
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 sm:px-6 py-5">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
         {/* Left Control Rail */}
-        <aside className="lg:col-span-3 space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+        <aside className="order-2 lg:order-1 lg:col-span-3 space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <div>
             <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
               Variante Activa
@@ -702,8 +702,8 @@ export const PlayArenaView: React.FC<Props> = ({
           </div>
         </aside>
 
-        {/* Center Board Canvas + Evaluation Bar */}
-        <section className="lg:col-span-6 flex flex-col items-center">
+        {/* Center Board Canvas + Evaluation Bar (First on Mobile!) */}
+        <section className="order-1 lg:order-2 lg:col-span-6 flex flex-col items-center">
           {/* PGN Metadata Banner if imported */}
           {pgnMeta && (
             <div className="w-full max-w-[720px] mb-2.5 rounded-xl border border-[var(--accent-primary)]/35 bg-[var(--bg-surface)] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -868,10 +868,10 @@ export const PlayArenaView: React.FC<Props> = ({
               />
 
             {pendingPromotions && (
-              <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 rounded-xl">
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-2xl">
+              <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 rounded-xl p-3">
+                <div className="max-w-[92vw] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-2xl">
                   <p className="text-sm font-semibold mb-3 text-center">Elige pieza de promoción</p>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap justify-center gap-2">
                     {pendingPromotions.map((m) => {
                       const def = m.promotionDefId ? liveState.variant.pieces[m.promotionDefId] : null;
                       if (!def) return null;
@@ -991,7 +991,7 @@ export const PlayArenaView: React.FC<Props> = ({
         </section>
 
         {/* Right History (SAN) & Special Tiles */}
-        <aside className="lg:col-span-3 space-y-4">
+        <aside className="order-3 lg:col-span-3 space-y-4">
           <MoveHistoryPanel
             snapshots={snapshots}
             viewPly={viewPly}

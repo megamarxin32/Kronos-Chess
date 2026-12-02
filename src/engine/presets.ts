@@ -1,10 +1,12 @@
 import { compileBlocksToJs } from './jsSandbox';
 import type {
   AbilityId,
+  AfterCaptureEffectId,
   BoardPiecePlacement,
   MovementBlock,
   PieceDefinition,
   PieceGlyph,
+  SpecialAbilityBlockId,
   SpecialTile,
   VariantDefinition,
 } from './types';
@@ -25,6 +27,285 @@ export interface AbilityCatalogItem {
   description: string;
   powerBonus: number;
 }
+
+export interface AfterCaptureOption {
+  id: AfterCaptureEffectId;
+  name: string;
+  category: 'Daño' | 'Supervivencia' | 'Control' | 'Invocación';
+  description: string;
+  supportsRadius?: boolean;
+  supportsDuration?: boolean;
+  supportsTarget?: boolean;
+  supportsSpawnPiece?: boolean;
+  supportsTileType?: boolean;
+  supportsValueLimit?: boolean;
+  powerBonus: number;
+}
+
+export interface SpecialAbilityOption {
+  id: SpecialAbilityBlockId;
+  name: string;
+  category: 'Movilidad' | 'Ataque' | 'Defensa' | 'Soporte';
+  description: string;
+  supportsRange?: boolean;
+  supportsDuration?: boolean;
+  supportsDirections?: boolean;
+  supportsSpawnPiece?: boolean;
+  powerBonus: number;
+}
+
+export const AFTER_CAPTURE_CATALOG: AfterCaptureOption[] = [
+  {
+    id: 'explode_area',
+    name: 'Explosión en Área',
+    category: 'Daño',
+    description: 'Detona en un radio configurable alrededor del impacto destruyendo piezas o rompiendo escudos.',
+    supportsRadius: true,
+    supportsTarget: true,
+    powerBonus: 190,
+  },
+  {
+    id: 'convert_captured',
+    name: 'Reclutar Capturada',
+    category: 'Invocación',
+    description: 'Convierte la pieza enemiga capturada en aliada si su valor no supera el límite elegido.',
+    supportsValueLimit: true,
+    powerBonus: 220,
+  },
+  {
+    id: 'gain_shield',
+    name: 'Escudo Vampírico',
+    category: 'Supervivencia',
+    description: 'Otorga cargas adicionales de escudo protector cada vez que captura a un enemigo.',
+    supportsDuration: true,
+    powerBonus: 150,
+  },
+  {
+    id: 'extra_turn',
+    name: 'Frenesí (Turno Extra)',
+    category: 'Daño',
+    description: 'Concede un turno adicional inmediato tras realizar una captura (1 vez por pieza).',
+    powerBonus: 240,
+  },
+  {
+    id: 'freeze_neighbors',
+    name: 'Estallido Glacial',
+    category: 'Control',
+    description: 'Congela durante los turnos elegidos a los enemigos situados dentro del radio de impacto.',
+    supportsRadius: true,
+    supportsDuration: true,
+    powerBonus: 165,
+  },
+  {
+    id: 'seismic_push',
+    name: 'Onda Sísmica al Comer',
+    category: 'Control',
+    description: 'Empuja hacia atrás a los enemigos cercanos al punto de captura (salvo anclados o reyes).',
+    supportsRadius: true,
+    powerBonus: 130,
+  },
+  {
+    id: 'morph_captured',
+    name: 'Mimetismo / Evolución',
+    category: 'Supervivencia',
+    description: 'Transforma esta pieza en la forma capturada o en una pieza superior configurada.',
+    supportsSpawnPiece: true,
+    powerBonus: 170,
+  },
+  {
+    id: 'heal_allies',
+    name: 'Bendición a Aliados',
+    category: 'Supervivencia',
+    description: 'Repara congelamiento y concede +1 escudo a los aliados dentro del radio tras comer.',
+    supportsRadius: true,
+    powerBonus: 145,
+  },
+  {
+    id: 'lay_trap',
+    name: 'Sembrar Casilla Táctica',
+    category: 'Control',
+    description: 'Deja una Trampa o Hielo en la casilla de origen desde donde ejecutó la captura.',
+    supportsTileType: true,
+    powerBonus: 120,
+  },
+  {
+    id: 'summon_ally',
+    name: 'Invocar Refuerzo en Origen',
+    category: 'Invocación',
+    description: 'Despliega un peón o pieza aliada elegida en la casilla de origen tras capturar.',
+    supportsSpawnPiece: true,
+    powerBonus: 195,
+  },
+  {
+    id: 'retreat_origin',
+    name: 'Golpe y Retirada Segura',
+    category: 'Supervivencia',
+    description: 'Elimina al objetivo y regresa automáticamente a su casilla de origen sin exponerse.',
+    powerBonus: 185,
+  },
+  {
+    id: 'scorch_void',
+    name: 'Calcinar Origen en Abismo',
+    category: 'Control',
+    description: 'Convierte la casilla que abandona en un Abismo infranqueable tras comer una pieza.',
+    powerBonus: 115,
+  },
+  {
+    id: 'ricochet_leap',
+    name: 'Rebote Táctico',
+    category: 'Control',
+    description: 'Salta automáticamente a una casilla libre cercana segura dentro del radio elegido.',
+    supportsRadius: true,
+    powerBonus: 135,
+  },
+  {
+    id: 'stockpile_reserve',
+    name: 'Cosecha de Reserva',
+    category: 'Invocación',
+    description: 'Guarda la pieza capturada o un refuerzo en tu reserva desplegable tras comer.',
+    supportsSpawnPiece: true,
+    powerBonus: 160,
+  },
+  {
+    id: 'strip_shields',
+    name: 'Rompeescudos en Área',
+    category: 'Daño',
+    description: 'Disipa escudos de enemigos cercanos dentro del radio de choque tras capturar.',
+    supportsRadius: true,
+    supportsDuration: true,
+    powerBonus: 125,
+  },
+  {
+    id: 'sanctify_square',
+    name: 'Consagrar Casilla de Impacto',
+    category: 'Supervivencia',
+    description: 'Convierte la casilla de destino en Santuario o Forja de Escudo permanente.',
+    supportsTileType: true,
+    powerBonus: 155,
+  },
+];
+
+export const SPECIAL_ABILITY_BLOCK_CATALOG: SpecialAbilityOption[] = [
+  {
+    id: 'phase_allies',
+    name: 'Paso Etéreo (Atraviesa Aliados)',
+    category: 'Movilidad',
+    description: 'Permite deslizarse a través de piezas aliadas propias sin quedar bloqueado.',
+    powerBonus: 130,
+  },
+  {
+    id: 'shield_armor',
+    name: 'Blindaje Inicial Configurable',
+    category: 'Defensa',
+    description: 'Inicia la partida con 1 a 3 cargas de escudo que absorben capturas o trampas.',
+    supportsDuration: true,
+    powerBonus: 170,
+  },
+  {
+    id: 'ranged_shot',
+    name: 'Artillería a Distancia',
+    category: 'Ataque',
+    description: 'Permite disparar y eliminar objetivos enemigos sin moverse de la casilla.',
+    supportsRange: true,
+    supportsDirections: true,
+    powerBonus: 250,
+  },
+  {
+    id: 'swap_ally',
+    name: 'Transposición Táctica',
+    category: 'Movilidad',
+    description: 'Intercambia lugar instantáneamente con un aliado dentro del alcance configurado.',
+    supportsRange: true,
+    powerBonus: 115,
+  },
+  {
+    id: 'summon_pawn',
+    name: 'Invocador en Marcha Larga',
+    category: 'Soporte',
+    description: 'Deja un peón o refuerzo elegido en su casilla inicial la primera vez que avanza >=2.',
+    supportsSpawnPiece: true,
+    powerBonus: 150,
+  },
+  {
+    id: 'bodyguard_aura',
+    name: 'Aura de Guardaespaldas',
+    category: 'Soporte',
+    description: 'Al terminar cualquier movimiento, otorga escudo a los aliados adyacentes sin escudo.',
+    powerBonus: 180,
+  },
+  {
+    id: 'terrain_adapt',
+    name: 'Camaleón de Casilla Especial',
+    category: 'Movilidad',
+    description: 'Cuando parte desde cualquier casilla especial, gana salto de Caballo adicional.',
+    powerBonus: 130,
+  },
+  {
+    id: 'phase_walls',
+    name: 'Paso Fantasma sobre Abismos',
+    category: 'Movilidad',
+    description: 'Sus deslizamientos ignoran casillas de Abismo (void) cruzando al otro lado.',
+    powerBonus: 140,
+  },
+  {
+    id: 'haste_allies',
+    name: 'Pulso Descongelante de Impulso',
+    category: 'Soporte',
+    description: 'Libera instantáneamente del congelamiento a los aliados adyacentes al finalizar su jugada.',
+    powerBonus: 120,
+  },
+  {
+    id: 'thorns_retaliate',
+    name: 'Espinas Glaciales (Represalia)',
+    category: 'Defensa',
+    description: 'Cualquier atacante que la golpee o capture queda congelado los turnos configurados.',
+    supportsDuration: true,
+    powerBonus: 160,
+  },
+  {
+    id: 'anchor_immune',
+    name: 'Ancla Inmune a Terreno',
+    category: 'Defensa',
+    description: 'Inmune a resbalones de hielo, trampas mortales y empujes sísmicos enemigos.',
+    powerBonus: 125,
+  },
+  {
+    id: 'sanctuary_warp',
+    name: 'Vínculo con Santuarios',
+    category: 'Movilidad',
+    description: 'Permite teletransportarse directamente a cualquier casilla Santuario o Forja desocupada.',
+    powerBonus: 165,
+  },
+  {
+    id: 'trample_enemies',
+    name: 'Embestida sobre Enemigos',
+    category: 'Ataque',
+    description: 'Carga en línea recta pudiendo saltar 1 enemigo y seguir avanzando detrás.',
+    supportsRange: true,
+    powerBonus: 190,
+  },
+  {
+    id: 'phoenix_rebirth',
+    name: 'Renacimiento del Fénix',
+    category: 'Defensa',
+    description: 'La primera vez que es capturada, reaparece automáticamente en tu zona de inicio.',
+    powerBonus: 230,
+  },
+  {
+    id: 'shadow_cloak',
+    name: 'Manto de Sombra Anti-Distancia',
+    category: 'Defensa',
+    description: 'No puede ser alcanzada por disparos a distancia desde más de 2 casillas.',
+    powerBonus: 110,
+  },
+  {
+    id: 'twin_boost',
+    name: 'Vínculo de Gemelos',
+    category: 'Soporte',
+    description: 'Cuando tiene al lado otro aliado idéntico, gana pasos cortos en las 8 direcciones.',
+    powerBonus: 115,
+  },
+];
 
 export const MOVEMENT_PRESETS: MovementPreset[] = [
   {
@@ -251,6 +532,71 @@ export const MOVEMENT_PRESETS: MovementPreset[] = [
     description: 'Ataque recto exclusivo de captura de hasta 3 casillas; no mueve a casillas vacías.',
     block: { kind: 'slide', directions: 'orthogonal', maxRange: 3, condition: 'capture_only', label: 'Estocada (Solo Captura)' },
     suggestedValue: 260,
+  },
+  // --- 8 Nuevos Presets para Bloques Avanzados, Después de Comer y Habilidades Especiales ---
+  {
+    id: 'trample_charge_4',
+    name: 'Embestida Arrolladora (Alcance 4)',
+    category: 'Híbridos',
+    description: 'Avanza ortogonalmente hasta 4 casillas pudiendo saltar 1 enemigo para atacar detrás.',
+    block: { kind: 'trample', directions: 'orthogonal', maxRange: 4, condition: 'always', label: 'Embestida (4)' },
+    suggestedValue: 410,
+  },
+  {
+    id: 'crooked_zigzag',
+    name: 'Alfil Zigzag (Crooked)',
+    category: 'Híbridos',
+    description: 'Avanza hacia el frente alternando diagonales izquierda-derecha en cada paso.',
+    block: { kind: 'crooked_slide', directions: 'forward', maxRange: 4, condition: 'always', label: 'Zigzag Frontal (4)' },
+    suggestedValue: 300,
+  },
+  {
+    id: 'edge_runner_slide',
+    name: 'Corredor de Bordes',
+    category: 'Especiales',
+    description: 'Cuando toca el borde exterior del tablero, gana deslizamiento rápido de hasta 6 casillas.',
+    block: { kind: 'edge_slide', directions: 'orthogonal', maxRange: 6, condition: 'always', label: 'Deslizamiento en Borde (6)' },
+    suggestedValue: 280,
+  },
+  {
+    id: 'royal_escort_guard',
+    name: 'Escolta Real (Radio 2 del Rey)',
+    category: 'Especiales',
+    description: 'Mientras permanezca a 2 casillas o menos del Rey aliado, obtiene paso en 8 direcciones.',
+    block: { kind: 'royal_escort', directions: 'omnidirectional', maxRange: 2, condition: 'always', label: 'Escolta Real' },
+    suggestedValue: 240,
+  },
+  {
+    id: 'after_cap_vampire_shield',
+    name: 'Después de Comer: Escudo Vampírico',
+    category: 'Especiales',
+    description: 'Bloque reactivo: cada captura otorga +1 escudo protector a esta pieza.',
+    block: { kind: 'after_capture', directions: 'omnidirectional', maxRange: 1, condition: 'always', afterCaptureEffect: 'gain_shield', effectDuration: 1, label: 'Al Comer: +1 Escudo' },
+    suggestedValue: 180,
+  },
+  {
+    id: 'after_cap_frenzy_turn',
+    name: 'Después de Comer: Turno Extra',
+    category: 'Híbridos',
+    description: 'Bloque reactivo: al capturar por primera vez concede una jugada extra inmediata.',
+    block: { kind: 'after_capture', directions: 'omnidirectional', maxRange: 1, condition: 'always', afterCaptureEffect: 'extra_turn', label: 'Al Comer: Turno Extra' },
+    suggestedValue: 260,
+  },
+  {
+    id: 'special_phoenix_rebirth',
+    name: 'Habilidad: Renacimiento Fénix',
+    category: 'Especiales',
+    description: 'Si esta pieza es capturada por primera vez, resucita en tu zona inicial.',
+    block: { kind: 'special_ability', directions: 'omnidirectional', maxRange: 1, condition: 'always', specialAbilityEffect: 'phoenix_rebirth', label: 'Habilidad: Renacimiento' },
+    suggestedValue: 250,
+  },
+  {
+    id: 'special_sanctuary_warp',
+    name: 'Habilidad: Salto a Santuarios',
+    category: 'Especiales',
+    description: 'Permite teletransportarse directamente a cualquier Santuario o Forja libre.',
+    block: { kind: 'special_ability', directions: 'omnidirectional', maxRange: 0, condition: 'always', specialAbilityEffect: 'sanctuary_warp', label: 'Habilidad: Teletransporte Santuario' },
+    suggestedValue: 210,
   },
 ];
 
@@ -1132,6 +1478,148 @@ export function buildPresetVariants(): VariantDefinition[] {
     rules: { victoryMode: 'king_of_the_hill', allowCastling: false, allowEnPassant: false, allowDrops: true, maxTurns: 150, checksToWin: 3 },
   };
 
+  // 16. Vampiros y Escudos 8x8
+  const vampPieces = cloneCatalog();
+  vampPieces.knight.blocks.push({
+    id: 'vamp_k_ac',
+    kind: 'after_capture',
+    directions: 'omnidirectional',
+    maxRange: 1,
+    condition: 'always',
+    afterCaptureEffect: 'gain_shield',
+    effectDuration: 1,
+    label: 'Al Comer: +1 Escudo',
+  });
+  vampPieces.bishop.blocks.push({
+    id: 'vamp_b_ac',
+    kind: 'after_capture',
+    directions: 'omnidirectional',
+    maxRange: 1,
+    condition: 'always',
+    afterCaptureEffect: 'heal_allies',
+    effectRadius: 2,
+    label: 'Al Comer: Curar Aliados (2)',
+  });
+  vampPieces.knight.jsCode = compileBlocksToJs(vampPieces.knight);
+  vampPieces.bishop.jsCode = compileBlocksToJs(vampPieces.bishop);
+
+  const vampireShields: VariantDefinition = {
+    ...JSON.parse(JSON.stringify(classic)),
+    id: 'preset_vampire_shields',
+    title: 'Vampiros y Escudos 8×8',
+    description: 'Caballos ganan escudos al comer y Alfiles bendicen aliados cercanos en radio 2.',
+    category: 'Fantasía',
+    createdAt: 1700000016000,
+    pieces: vampPieces,
+  };
+
+  // 17. Frenesí de Batalla 8x8
+  const frenzyPieces = cloneCatalog();
+  frenzyPieces.queen.blocks.push({
+    id: 'frz_q_ac',
+    kind: 'after_capture',
+    directions: 'omnidirectional',
+    maxRange: 1,
+    condition: 'always',
+    afterCaptureEffect: 'extra_turn',
+    label: 'Al Comer: Turno Extra',
+  });
+  frenzyPieces.rook.blocks.push({
+    id: 'frz_r_sp',
+    kind: 'trample',
+    directions: 'orthogonal',
+    maxRange: 4,
+    condition: 'always',
+    label: 'Embestida (4)',
+  });
+  frenzyPieces.queen.jsCode = compileBlocksToJs(frenzyPieces.queen);
+  frenzyPieces.rook.jsCode = compileBlocksToJs(frenzyPieces.rook);
+
+  const frenzyBattle: VariantDefinition = {
+    ...JSON.parse(JSON.stringify(classic)),
+    id: 'preset_frenzy_battle',
+    title: 'Frenesí y Embestida 8×8',
+    description: 'Las Damas obtienen un turno extra al capturar por primera vez y las Torres embisten rivales.',
+    category: 'Táctico',
+    createdAt: 1700000017000,
+    pieces: frenzyPieces,
+  };
+
+  // 18. Fénix y Sombras 8x8
+  const shadowPieces = cloneCatalog();
+  shadowPieces.phoenix.blocks.push({
+    id: 'phx_rebirth',
+    kind: 'special_ability',
+    directions: 'omnidirectional',
+    maxRange: 1,
+    condition: 'always',
+    specialAbilityEffect: 'phoenix_rebirth',
+    label: 'Renacimiento del Fénix',
+  });
+  shadowPieces.assassin.blocks.push({
+    id: 'assn_cloak',
+    kind: 'special_ability',
+    directions: 'omnidirectional',
+    maxRange: 1,
+    condition: 'always',
+    specialAbilityEffect: 'shadow_cloak',
+    label: 'Manto de Sombra',
+  });
+  shadowPieces.phoenix.jsCode = compileBlocksToJs(shadowPieces.phoenix);
+  shadowPieces.assassin.jsCode = compileBlocksToJs(shadowPieces.assassin);
+  const shadowBoard = emptyBoard(8, 8);
+  const shBack = ['rook', 'assassin', 'knight', 'phoenix', 'king', 'sniper', 'assassin', 'rook'];
+  placeBackRank(shadowBoard, 0, 'b', shBack);
+  placePawnRank(shadowBoard, 1, 'b');
+  placePawnRank(shadowBoard, 6, 'w');
+  placeBackRank(shadowBoard, 7, 'w', shBack);
+
+  const phoenixShadows: VariantDefinition = {
+    ...JSON.parse(JSON.stringify(classic)),
+    id: 'preset_phoenix_shadows',
+    title: 'Fénix y Sombras 8×8',
+    description: 'Fénix inmortales que renacen en su base y Asesinos con Manto de Sombra anti-artillería.',
+    category: 'Fantasía',
+    createdAt: 1700000018000,
+    pieces: shadowPieces,
+    initialBoard: shadowBoard,
+  };
+
+  // 19. Vanguardia Sísmica 9x9
+  const seismicPieces = cloneCatalog();
+  seismicPieces.titan.blocks.push({
+    id: 'tit_push',
+    kind: 'after_capture',
+    directions: 'omnidirectional',
+    maxRange: 1,
+    condition: 'always',
+    afterCaptureEffect: 'seismic_push',
+    effectRadius: 2,
+    label: 'Al Comer: Onda Sísmica',
+  });
+  seismicPieces.sentinel.blocks.push({
+    id: 'snt_thorns',
+    kind: 'special_ability',
+    directions: 'omnidirectional',
+    maxRange: 1,
+    condition: 'always',
+    specialAbilityEffect: 'thorns_retaliate',
+    effectDuration: 2,
+    label: 'Espinas Glaciales',
+  });
+  seismicPieces.titan.jsCode = compileBlocksToJs(seismicPieces.titan);
+  seismicPieces.sentinel.jsCode = compileBlocksToJs(seismicPieces.sentinel);
+
+  const seismicVanguard: VariantDefinition = {
+    ...JSON.parse(JSON.stringify(iceFortress)),
+    id: 'preset_seismic_vanguard_9x9',
+    title: 'Vanguardia Sísmica 9×9',
+    description: 'Titanes con onda expansiva tras capturar y Centinelas con espinas que congelan a sus atacantes.',
+    category: 'Táctico',
+    createdAt: 1700000019000,
+    pieces: seismicPieces,
+  };
+
   return [
     classic,
     capablanca,
@@ -1148,6 +1636,10 @@ export function buildPresetVariants(): VariantDefinition[] {
     sniperHunt,
     olympus12x12,
     blitz6x6,
+    vampireShields,
+    frenzyBattle,
+    phoenixShadows,
+    seismicVanguard,
   ];
 }
 
@@ -1344,6 +1836,129 @@ export const BOARD_CONFIG_PRESETS: BoardConfigPreset[] = [
         startZones: { w: [...rankCoords(10, 12), ...rankCoords(11, 12)], b: [...rankCoords(0, 12), ...rankCoords(1, 12)] },
         promotionZones: { ...v.promotionZones, w: rankCoords(0, 12), b: rankCoords(11, 12) },
       };
+    },
+  },
+  {
+    id: 'cfg_siege_7x7_nopawns',
+    name: '11. Asedio 7×7 (Sin Peones)',
+    description: 'Tablero compacto 7×7 con piezas puras de ataque, trampas centrales y victoria por regicidio.',
+    apply: (v) => {
+      const b = emptyBoard(7, 7);
+      const back = ['rook', 'knight', 'samurai', 'king', 'queen', 'assassin', 'rook'];
+      placeBackRank(b, 0, 'b', back);
+      placeBackRank(b, 6, 'w', back);
+      const t = emptyTiles(7, 7);
+      t[3][1] = { type: 'trap' };
+      t[3][5] = { type: 'trap' };
+      t[3][3] = { type: 'hill' };
+      return {
+        ...v,
+        width: 7,
+        height: 7,
+        initialBoard: b,
+        specialTiles: t,
+        startZones: { w: rankCoords(6, 7), b: rankCoords(0, 7) },
+        promotionZones: { ...v.promotionZones, w: rankCoords(0, 7), b: rankCoords(6, 7) },
+        rules: { ...v.rules, victoryMode: 'regicide', allowCastling: false },
+      };
+    },
+  },
+  {
+    id: 'cfg_sanctuary_island',
+    name: '12. Isla de Santuarios y Forjas',
+    description: 'Genera 4 Santuarios protectores y 2 Forjas de Escudo rodeando el eje central.',
+    apply: (v) => {
+      const t = v.specialTiles.map((row) => row.map((c) => (c ? { ...c } : null)));
+      const mr = Math.floor(v.height / 2);
+      const mc = Math.floor(v.width / 2);
+      const pts: [number, number][] = [
+        [mr - 1, mc - 1],
+        [mr - 1, mc],
+        [mr, mc - 1],
+        [mr, mc],
+      ];
+      pts.forEach(([r, c], idx) => {
+        if (t[r]?.[c] !== undefined) {
+          t[r][c] = { type: idx % 2 === 0 ? 'sanctuary' : 'heal' };
+        }
+      });
+      return { ...v, specialTiles: t };
+    },
+  },
+  {
+    id: 'cfg_elimination_chaos',
+    name: '13. Arena de Eliminación Total',
+    description: 'Cambia la condición de victoria a Eliminación Total sin enroques y límite de 150 turnos.',
+    apply: (v) => ({
+      ...v,
+      rules: { ...v.rules, victoryMode: 'elimination', allowCastling: false, maxTurns: 150 },
+    }),
+  },
+  {
+    id: 'cfg_chess960_sym',
+    name: '14. Formación Chess960 Aleatoria',
+    description: 'Baraja aleatoriamente la primera fila manteniendo reyes y piezas simétricas entre bandos.',
+    apply: (v) => {
+      const b = v.initialBoard.map((row) => [...row]);
+      const piecesRow = b[v.height - 1].map((c) => c?.defId || null);
+      const nonEmptyIndices = piecesRow.map((d, i) => (d ? i : -1)).filter((i) => i >= 0);
+      const defs = nonEmptyIndices.map((i) => piecesRow[i]!);
+      for (let i = defs.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [defs[i], defs[j]] = [defs[j], defs[i]];
+      }
+      nonEmptyIndices.forEach((col, k) => {
+        b[v.height - 1][col] = { defId: defs[k], color: 'w' };
+        b[0][col] = { defId: defs[k], color: 'b' };
+      });
+      return { ...v, initialBoard: b };
+    },
+  },
+  {
+    id: 'cfg_fortress_11x11',
+    name: '15. Fortaleza Real 11×11',
+    description: 'Tablero impar 11×11 con eje central único en Colina del Rey y vacíos en las esquinas.',
+    apply: (v) => {
+      const b = emptyBoard(11, 11);
+      const back = ['rook', 'knight', 'bishop', 'archbishop', 'queen', 'king', 'chancellor', 'bishop', 'knight', 'cannon', 'rook'];
+      placeBackRank(b, 0, 'b', back);
+      placePawnRank(b, 1, 'b');
+      placePawnRank(b, 9, 'w');
+      placeBackRank(b, 10, 'w', back);
+      const t = emptyTiles(11, 11);
+      t[5][5] = { type: 'hill' };
+      t[5][0] = { type: 'void' };
+      t[5][10] = { type: 'void' };
+      return {
+        ...v,
+        width: 11,
+        height: 11,
+        initialBoard: b,
+        specialTiles: t,
+        startZones: { w: [...rankCoords(9, 11), ...rankCoords(10, 11)], b: [...rankCoords(0, 11), ...rankCoords(1, 11)] },
+        promotionZones: { ...v.promotionZones, w: rankCoords(0, 11), b: rankCoords(10, 11) },
+        rules: { ...v.rules, victoryMode: 'king_of_the_hill', allowCastling: false },
+      };
+    },
+  },
+  {
+    id: 'cfg_boost_crossroads',
+    name: '16. Cruce de Impulsores y Hielo',
+    description: 'Añade impulsores en X y pasillos helados para acelerar ataques combinados en cualquier tamaño.',
+    apply: (v) => {
+      const t = v.specialTiles.map((row) => row.map((c) => (c ? { ...c } : null)));
+      const mr = Math.floor(v.height / 2);
+      const mc = Math.floor(v.width / 2);
+      if (t[mr]?.[mc] !== undefined) t[mr][mc] = { type: 'boost' };
+      [
+        [mr - 1, mc - 1],
+        [mr - 1, mc + 1],
+        [mr + 1, mc - 1],
+        [mr + 1, mc + 1],
+      ].forEach(([r, c]) => {
+        if (t[r]?.[c] !== undefined) t[r][c] = { type: 'ice' };
+      });
+      return { ...v, specialTiles: t };
     },
   },
 ];

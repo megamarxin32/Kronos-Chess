@@ -78,35 +78,37 @@ export const ChessBoard: React.FC<ChessBoardProps> = (props) => {
     if (pattern === 'blueprint') {
       return {
         backgroundImage:
-          'linear-gradient(to right, rgba(255,255,255,0.09) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.09) 1px, transparent 1px)',
-        backgroundSize: '12px 12px',
-        boxShadow: 'inset 0 0 0 0.5px rgba(147, 217, 250, 0.22)',
+          'linear-gradient(to right, rgba(125,211,252,0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(125,211,252,0.12) 1px, transparent 1px), radial-gradient(circle at 50% 50%, rgba(56,189,248,0.08) 0%, transparent 65%)',
+        backgroundSize: '12px 12px, 12px 12px, 100% 100%',
+        boxShadow: isLight
+          ? 'inset 0 0 0 0.5px rgba(186, 230, 253, 0.34)'
+          : 'inset 0 0 0 0.5px rgba(56, 189, 248, 0.25)',
       };
     }
     if (pattern === 'jade') {
       return {
         backgroundImage: isLight
-          ? 'linear-gradient(135deg, rgba(255,255,255,0.28) 0%, transparent 55%, rgba(212,175,55,0.08) 100%)'
-          : 'linear-gradient(135deg, rgba(255,255,255,0.08) 0%, transparent 60%, rgba(0,0,0,0.22) 100%)',
-        boxShadow: 'inset 0 0 0 0.5px rgba(212, 175, 55, 0.16)',
+          ? 'linear-gradient(135deg, rgba(255,255,255,0.34) 0%, transparent 52%, rgba(229,185,75,0.14) 100%), linear-gradient(32deg, transparent 48%, rgba(229,185,75,0.22) 49.5%, rgba(229,185,75,0.22) 50.5%, transparent 52%)'
+          : 'linear-gradient(135deg, rgba(255,255,255,0.09) 0%, transparent 58%, rgba(0,0,0,0.24) 100%), linear-gradient(148deg, transparent 47%, rgba(229,185,75,0.18) 49%, rgba(229,185,75,0.18) 50.2%, transparent 52%)',
+        boxShadow: 'inset 0 0 0 0.6px rgba(229, 185, 75, 0.24)',
       };
     }
     if (pattern === 'parchment') {
       return {
         backgroundImage: isLight
-          ? 'radial-gradient(circle at 30% 30%, rgba(255,248,230,0.25), rgba(139,94,60,0.08))'
-          : 'repeating-linear-gradient(-45deg, rgba(43,27,17,0.12) 0px, rgba(43,27,17,0.12) 2px, transparent 2px, transparent 6px)',
-        boxShadow: 'inset 0 0 0 0.5px rgba(74, 48, 28, 0.25)',
+          ? 'radial-gradient(circle at 50% 50%, rgba(255,248,230,0.3) 0%, rgba(200,62,43,0.05) 60%, rgba(120,76,42,0.14) 100%)'
+          : 'repeating-linear-gradient(-45deg, rgba(36,21,11,0.14) 0px, rgba(36,21,11,0.14) 2px, transparent 2px, transparent 6px), radial-gradient(circle at 50% 50%, transparent 55%, rgba(200,62,43,0.1) 100%)',
+        boxShadow: 'inset 0 0 0 0.6px rgba(74, 48, 28, 0.34), inset 0 0 0 2px rgba(200, 62, 43, 0.08)',
       };
     }
     if (pattern === 'circuit') {
       return {
         backgroundImage:
-          'linear-gradient(90deg, rgba(45,212,191,0.08) 1px, transparent 1px), linear-gradient(rgba(45,212,191,0.08) 1px, transparent 1px)',
-        backgroundSize: '14px 14px',
+          'linear-gradient(90deg, rgba(45,212,191,0.1) 1px, transparent 1px), linear-gradient(rgba(245,158,11,0.08) 1px, transparent 1px), radial-gradient(circle at 14% 14%, rgba(245,158,11,0.22) 0, rgba(245,158,11,0.22) 1.5px, transparent 2px)',
+        backgroundSize: '14px 14px, 14px 14px, 100% 100%',
         boxShadow: isLight
-          ? 'inset 0 0 0 0.5px rgba(45, 212, 191, 0.18)'
-          : 'inset 0 0 0 0.5px rgba(45, 212, 191, 0.1)',
+          ? 'inset 0 0 0 0.6px rgba(45, 212, 191, 0.24)'
+          : 'inset 0 0 0 0.6px rgba(245, 158, 11, 0.16)',
       };
     }
     return undefined;
@@ -114,7 +116,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = (props) => {
 
   return (
     <div
-      className={`relative select-none p-2.5 sm:p-3.5 shadow-xl transition-colors duration-200 ${
+      className={`relative select-none p-2 sm:p-3.5 shadow-xl transition-colors duration-200 ${
         isPixelBoard ? 'rounded-none' : 'rounded-xl'
       }`}
       style={{
@@ -124,15 +126,17 @@ export const ChessBoard: React.FC<ChessBoardProps> = (props) => {
           ? `0 0 0 2px #0E150B, 0 12px 24px rgba(0,0,0,0.45)`
           : undefined,
         width: '100%',
-        maxWidth: `${Math.min(720, boardMaxWidthPx + 28)}px`,
+        maxWidth: `min(100%, ${Math.min(720, boardMaxWidthPx + 28)}px)`,
       }}
-      onMouseLeave={() => setIsDragging(false)}
-      onMouseUp={() => setIsDragging(false)}
+      onPointerLeave={() => setIsDragging(false)}
+      onPointerUp={() => setIsDragging(false)}
+      onPointerCancel={() => setIsDragging(false)}
     >
       <div
         className={`grid w-full overflow-hidden ${isPixelBoard ? 'rounded-none border border-[#1E2E19]' : 'rounded-lg'}`}
         style={{
           gridTemplateColumns: `repeat(${width}, minmax(0, 1fr))`,
+          gridTemplateRows: `repeat(${height}, minmax(0, 1fr))`,
           aspectRatio: `${width} / ${height}`,
         }}
       >
@@ -216,14 +220,15 @@ export const ChessBoard: React.FC<ChessBoardProps> = (props) => {
                 key={`${r}-${c}`}
                 type="button"
                 aria-label={`Casilla ${String.fromCharCode(97 + c)}${height - r}`}
-                onMouseDown={() => {
+                onPointerDown={(e) => {
                   if (props.mode === 'editor') {
+                    e.preventDefault();
                     setIsDragging(true);
                     props.onEditorCellAction(r, c);
                   }
                 }}
-                onMouseEnter={() => {
-                  if (props.mode === 'editor' && isDragging) {
+                onPointerEnter={(e) => {
+                  if (props.mode === 'editor' && isDragging && (e.buttons === 1 || e.pointerType === 'mouse')) {
                     props.onEditorCellAction(r, c);
                   }
                 }}
@@ -232,7 +237,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = (props) => {
                     props.onSquareClick(r, c);
                   }
                 }}
-                className="relative flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 transition-transform duration-150"
+                className="relative w-full h-full min-w-0 min-h-0 aspect-square overflow-hidden touch-manipulation flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 transition-transform duration-150"
                 style={{
                   backgroundColor: bgBase,
                   cursor: isVoid && props.mode === 'play' ? 'not-allowed' : 'pointer',
@@ -348,10 +353,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = (props) => {
                     />
                     {playPiece && playPiece.shield > 0 && (
                       <span
-                        className="absolute -bottom-0.5 -right-0.5 rounded-full bg-indigo-500 text-white p-0.5 shadow"
-                        title="Escudo activo"
+                        className="absolute -bottom-0.5 -right-0.5 rounded-full bg-indigo-500 text-white px-1 py-0.5 shadow flex items-center gap-0.5 text-[8px] font-bold leading-none"
+                        title={`Escudo activo (${playPiece.shield})`}
                       >
                         <Shield className="w-2.5 h-2.5" />
+                        {playPiece.shield > 1 && <span>{playPiece.shield}</span>}
                       </span>
                     )}
                     {playPiece && playPiece.frozenTurns > 0 && (

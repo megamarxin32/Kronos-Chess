@@ -40,12 +40,14 @@ const piecePowerCache = new Map<string, number>();
 
 export function estimateDynamicPieceValue(def: PieceDefinition, variant: VariantDefinition): number {
   if (def.isRoyal) return 20000;
-  const cacheKey = `${variant.id}:${def.id}:${def.blocks.length}:${def.abilities.join(',')}:${def.useCustomJs}`;
+  const blkSig = def.blocks
+    .map((b) => `${b.kind}:${b.directions}:${b.maxRange}:${b.afterCaptureEffect || ''}:${b.specialAbilityEffect || ''}:${b.enabled !== false}`)
+    .join('|');
+  const cacheKey = `${variant.id}:${def.id}:${blkSig}:${def.abilities.join(',')}:${def.useCustomJs}`;
   const cached = piecePowerCache.get(cacheKey);
   if (cached !== undefined) return cached;
 
   let val = def.baseValue || 200;
-  // Add dynamic bonus for abilities
   const abilityWeights: Record<string, number> = {
     atomic_explode: 160,
     freeze_target: 120,
@@ -61,13 +63,17 @@ export function estimateDynamicPieceValue(def: PieceDefinition, variant: Variant
   for (const ab of def.abilities) {
     val += abilityWeights[ab] || 80;
   }
-  // Mobility bonus for blocks on large boards
   const scale = (variant.width + variant.height) / 16;
   for (const b of def.blocks) {
-    if (b.kind === 'slide' || b.kind === 'nightrider') {
+    if (b.enabled === false) continue;
+    if (b.kind === 'slide' || b.kind === 'nightrider' || b.kind === 'trample') {
       val += (b.maxRange === 0 ? 90 : b.maxRange * 20) * scale;
-    } else if (b.kind === 'cannon_hop' || b.kind === 'grasshopper') {
+    } else if (b.kind === 'cannon_hop' || b.kind === 'grasshopper' || b.kind === 'diagonal_hop' || b.kind === 'crooked_slide') {
       val += 70 * scale;
+    } else if (b.kind === 'after_capture') {
+      val += b.afterCaptureEffect === 'extra_turn' || b.afterCaptureEffect === 'explode_area' ? 190 : 120;
+    } else if (b.kind === 'special_ability') {
+      val += b.specialAbilityEffect === 'ranged_shot' || b.specialAbilityEffect === 'phoenix_rebirth' ? 190 : 120;
     }
   }
 
@@ -221,7 +227,10 @@ export function chooseAiMove(state: GameState, levelNumber: number): { move: Mov
 
     for (const m of tactical) {
       const child = applyMove(st, m);
-      const score = -quiescence(child, -beta, -alpha, qDepth - 1);
+      const sameTurn = child.turn === st.turn;
+      const score = sameTurn
+        ? quiescence(child, alpha, beta, qDepth - 1)
+        : -quiescence(child, -beta, -alpha, qDepth - 1);
       if (aborted) break;
       if (score >= beta) return beta;
       if (score > alpha) alpha = score;
@@ -260,7 +269,10 @@ export function chooseAiMove(state: GameState, levelNumber: number): { move: Mov
     for (let i = 0; i < branchCap; i++) {
       const m = moves[i];
       const next = applyMove(st, m);
-      const score = -negamax(next, depth - 1, -beta, -alpha, ply + 1);
+      const sameTurn = next.turn === st.turn;
+      const score = sameTurn
+        ? negamax(next, depth - 1, alpha, beta, ply + 1)
+        : -negamax(next, depth - 1, -beta, -alpha, ply + 1);
       if (aborted) break;
       if (score > best) best = score;
       if (score > alpha) alpha = score;
@@ -290,7 +302,10 @@ export function chooseAiMove(state: GameState, levelNumber: number): { move: Mov
 
     for (const m of orderedRoot) {
       const child = applyMove(state, m);
-      let score = -negamax(child, d - 1, -Infinity, Infinity, 1);
+      const sameTurn = child.turn === state.turn;
+      let score = sameTurn
+        ? negamax(child, d - 1, -Infinity, Infinity, 1)
+        : -negamax(child, d - 1, -Infinity, Infinity, 1);
       if (aborted) break;
       if (cfg.noiseCp > 0) {
         score += (Math.random() - 0.5) * 2 * cfg.noiseCp;

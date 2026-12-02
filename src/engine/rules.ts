@@ -4,18 +4,90 @@ import {
   type SandboxBoardContext,
 } from './jsSandbox';
 import type {
+  AfterCaptureEffectId,
   BlockCondition,
   Color,
   GameState,
   Move,
+  MovementBlock,
   PieceDefinition,
   PieceInstance,
+  SpecialAbilityBlockId,
   SpecialMoveAction,
   SpecialTileType,
   VariantDefinition,
 } from './types';
 
 let instanceSeq = 1;
+
+function getInitialShieldCount(def?: PieceDefinition): number {
+  if (!def) return 0;
+  let shield = def.abilities.includes('shield_armor') ? 1 : 0;
+  for (const b of def.blocks) {
+    if (b.enabled !== false && b.kind === 'special_ability' && b.specialAbilityEffect === 'shield_armor') {
+      shield = Math.max(shield, Math.max(1, Math.min(3, b.effectDuration ?? 1)));
+    }
+  }
+  return shield;
+}
+
+function getSpecialAbilityBlocks(def: PieceDefinition | undefined, id: SpecialAbilityBlockId): MovementBlock[] {
+  if (!def) return [];
+  return def.blocks.filter(
+    (b) => b.enabled !== false && b.kind === 'special_ability' && b.specialAbilityEffect === id
+  );
+}
+
+function hasSpecialAbility(def: PieceDefinition | undefined, id: SpecialAbilityBlockId): boolean {
+  if (!def) return false;
+  if (getSpecialAbilityBlocks(def, id).length > 0) return true;
+  if (id === 'phase_allies' && def.abilities.includes('phase_allies')) return true;
+  if (id === 'shield_armor' && def.abilities.includes('shield_armor')) return true;
+  if (id === 'ranged_shot' && def.abilities.includes('ranged_shot')) return true;
+  if (id === 'swap_ally' && def.abilities.includes('swap_ally')) return true;
+  if (id === 'summon_pawn' && def.abilities.includes('summon_pawn')) return true;
+  return false;
+}
+
+function getAfterCaptureBlocks(def: PieceDefinition | undefined): MovementBlock[] {
+  if (!def) return [];
+  return def.blocks.filter((b) => b.enabled !== false && b.kind === 'after_capture' && b.afterCaptureEffect);
+}
+
+function computeBoardStats(state: GameState, color: Color) {
+  let enemyCount = 0;
+  let allyCount = 0;
+  let myMat = 0;
+  let oppMat = 0;
+  let royalRow = -1;
+  let royalCol = -1;
+  for (let rr = 0; rr < state.variant.height; rr++) {
+    for (let cc = 0; cc < state.variant.width; cc++) {
+      const p = state.board[rr][cc];
+      if (!p) continue;
+      const def = state.variant.pieces[p.defId];
+      const val = def?.isRoyal ? 0 : def?.baseValue || 100;
+      if (p.color === color) {
+        allyCount++;
+        myMat += val;
+        if (def?.isRoyal && royalRow === -1) {
+          royalRow = rr;
+          royalCol = cc;
+        }
+      } else {
+        enemyCount++;
+        oppMat += val;
+      }
+    }
+  }
+  return {
+    enemyCount,
+    allyCount,
+    materialDiff: myMat - oppMat,
+    royalRow,
+    royalCol,
+  };
+}
 
 export function createInitialGameState(variant: VariantDefinition): GameState {
   const board: (PieceInstance | null)[][] = Array.from({ length: variant.height }, (_, r) =>
@@ -30,7 +102,10 @@ export function createInitialGameState(variant: VariantDefinition): GameState {
         color: slot.color,
         hasMoved: false,
         frozenTurns: 0,
-        shield: def.abilities.includes('shield_armor') ? 1 : 0,
+        shield: getInitialShieldCount(def),
+        captureCount: 0,
+        rebirthUsed: false,
+        extraTurnUsed: false,
       };
     })
   );
@@ -49,6 +124,7 @@ export function createInitialGameState(variant: VariantDefinition): GameState {
     status: 'playing',
     winner: null,
     winReason: null,
+    extraTurnColor: null,
   };
 }
 
@@ -60,6 +136,15 @@ export function cloneGameState(state: GameState): GameState {
     reserves: { w: [...state.reserves.w], b: [...state.reserves.b] },
     enPassantTarget: state.enPassantTarget ? [...state.enPassantTarget] : null,
     history: [...state.history],
+  };
+}
+
+function ensureMutableSpecialTiles(state: GameState) {
+  state.variant = {
+    ...state.variant,
+    specialTiles: state.variant.specialTiles.map((row) =>
+      row.map((cell) => (cell ? { ...cell } : null))
+    ),
   };
 }
 
@@ -116,7 +201,8 @@ function checkBlockCondition(
   c: number,
   nr: number,
   nc: number,
-  cond: BlockCondition
+  cond: BlockCondition,
+  materialDiff = 0
 ): boolean {
   const target = state.board[nr][nc];
   if (cond === 'empty_only') return target === null;
@@ -125,6 +211,15 @@ function checkBlockCondition(
   }
   if (cond === 'first_move_only') return !piece.hasMoved;
   if (cond === 'on_special_tile') return getTileType(state.variant, r, c) !== 'normal';
+  if (cond === 'after_move_3') return state.moveNumber >= 3;
+  if (cond === 'low_material') return materialDiff < 0;
+  if (cond === 'enemy_adjacent') {
+    for (const [ar, ac] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+      const p = state.board[r + ar]?.[c + ac];
+      if (p && p.color !== piece.color) return true;
+    }
+    return false;
+  }
   return true;
 }
 
@@ -151,6 +246,13 @@ export function getPseudoLegalMoves(state: GameState, r: number, c: number): Mov
     if ((action === 'capture' || action === 'ranged_shot') && isSanctuaryTile(variant, toRow, toCol)) {
       return;
     }
+
+  if (action === 'ranged_shot' && target) {
+    const tDef = variant.pieces[target.defId];
+    if (hasSpecialAbility(tDef, 'shadow_cloak') && Math.max(Math.abs(toRow - r), Math.abs(toCol - c)) > 2) {
+      return;
+    }
+  }
 
     let portalExit: [number, number] | undefined;
     if (action === 'normal' || action === 'capture') {
@@ -205,6 +307,13 @@ export function getPseudoLegalMoves(state: GameState, r: number, c: number): Mov
     }
   };
 
+  const boardStats = computeBoardStats(state, piece.color);
+  const onBackRank = isInPromotionZone(variant, piece.color, r, c);
+  const onEdge = r === 0 || c === 0 || r === variant.height - 1 || c === variant.width - 1;
+  const onCenter =
+    Math.abs(r - (variant.height - 1) / 2) <= variant.height / 4 &&
+    Math.abs(c - (variant.width - 1) / 2) <= variant.width / 4;
+
   if (def.useCustomJs && def.jsCode.trim().length > 0) {
     const ctx: SandboxBoardContext = {
       row: r,
@@ -214,6 +323,24 @@ export function getPseudoLegalMoves(state: GameState, r: number, c: number): Mov
       color: piece.color,
       hasMoved: piece.hasMoved,
       turnNumber: state.moveNumber,
+      enemyCount: boardStats.enemyCount,
+      allyCount: boardStats.allyCount,
+      capturedCount: piece.captureCount || 0,
+      materialDiff: boardStats.materialDiff,
+      onBackRank,
+      onCenter,
+      onEdge,
+      tileType: getTileType(variant, r, c),
+      royalRow: boardStats.royalRow,
+      royalCol: boardStats.royalCol,
+      distance: (r1, c1, r2, c2) => Math.max(Math.abs(r1 - r2), Math.abs(c1 - c2)),
+      hasShield: (rr, cc) => Boolean(inBounds(variant, rr, cc) && (state.board[rr][cc]?.shield || 0) > 0),
+      isFrozen: (rr, cc) => Boolean(inBounds(variant, rr, cc) && (state.board[rr][cc]?.frozenTurns || 0) > 0),
+      pieceValue: (rr, cc) => {
+        if (!inBounds(variant, rr, cc)) return 0;
+        const p = state.board[rr][cc];
+        return p ? variant.pieces[p.defId]?.baseValue || 0 : 0;
+      },
       inBounds: (rr, cc) => inBounds(variant, rr, cc),
       isEmpty: (rr, cc) => inBounds(variant, rr, cc) && !isVoidTile(variant, rr, cc) && state.board[rr][cc] === null,
       isEnemy: (rr, cc) =>
@@ -236,12 +363,123 @@ export function getPseudoLegalMoves(state: GameState, r: number, c: number): Mov
       addMove(cm.toRow, cm.toCol, cm.action);
     }
   } else {
-    const canPhaseAllies = def.abilities.includes('phase_allies');
+    const canPhaseAllies = hasSpecialAbility(def, 'phase_allies');
+    const canPhaseWalls = hasSpecialAbility(def, 'phase_walls');
     const dirSign = piece.color === 'w' ? -1 : 1;
 
     for (const block of def.blocks) {
+      if (block.enabled === false) continue;
+      if (block.kind === 'after_capture') continue;
       if (block.condition === 'first_move_only' && piece.hasMoved) continue;
       if (block.condition === 'on_special_tile' && getTileType(variant, r, c) === 'normal') continue;
+      if (block.condition === 'after_move_3' && state.moveNumber < 3) continue;
+      if (block.condition === 'low_material' && boardStats.materialDiff >= 0) continue;
+      if (block.condition === 'enemy_adjacent') {
+        let adj = false;
+        for (const [ar, ac] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+          const p = state.board[r + ar]?.[c + ac];
+          if (p && p.color !== piece.color) {
+            adj = true;
+            break;
+          }
+        }
+        if (!adj) continue;
+      }
+
+      if (block.kind === 'special_ability') {
+        const eff = block.specialAbilityEffect;
+        if (eff === 'ranged_shot') {
+          const vecs = getVectorsForBlock(
+            { ...block, directions: block.directions || 'orthogonal' },
+            piece.color
+          );
+          const limit = block.maxRange <= 0 ? 3 : block.maxRange;
+          for (const [dr, dc] of vecs) {
+            for (let step = 1; step <= limit; step++) {
+              const nr = r + dr * step;
+              const nc = c + dc * step;
+              if (!inBounds(variant, nr, nc) || (!canPhaseWalls && isVoidTile(variant, nr, nc))) break;
+              const target = state.board[nr][nc];
+              if (target !== null) {
+                if (target.color !== piece.color) addMove(nr, nc, 'ranged_shot');
+                break;
+              }
+            }
+          }
+        } else if (eff === 'swap_ally') {
+          const limit = block.maxRange <= 0 ? 2 : block.maxRange;
+          for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+            for (let step = 1; step <= limit; step++) {
+              const nr = r + dr * step;
+              const nc = c + dc * step;
+              if (!inBounds(variant, nr, nc) || isVoidTile(variant, nr, nc)) break;
+              const target = state.board[nr][nc];
+              if (target !== null && target.color === piece.color) {
+                addMove(nr, nc, 'swap');
+              }
+            }
+          }
+        } else if (eff === 'terrain_adapt' && getTileType(variant, r, c) !== 'normal') {
+          for (const [dr, dc] of [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]]) {
+            const nr = r + dr;
+            const nc = c + dc;
+            if (!inBounds(variant, nr, nc) || isVoidTile(variant, nr, nc)) continue;
+            const target = state.board[nr][nc];
+            if (target === null) addMove(nr, nc, 'normal');
+            else if (target.color !== piece.color) addMove(nr, nc, 'capture');
+          }
+        } else if (eff === 'sanctuary_warp') {
+          for (let sr = 0; sr < variant.height; sr++) {
+            for (let sc = 0; sc < variant.width; sc++) {
+              if (sr === r && sc === c) continue;
+              const tType = getTileType(variant, sr, sc);
+              if ((tType === 'sanctuary' || tType === 'heal') && state.board[sr][sc] === null) {
+                addMove(sr, sc, 'normal');
+              }
+            }
+          }
+        } else if (eff === 'trample_enemies') {
+          const limit = block.maxRange <= 0 ? 4 : block.maxRange;
+          for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+            let jumpedEnemy = false;
+            for (let step = 1; step <= limit; step++) {
+              const nr = r + dr * step;
+              const nc = c + dc * step;
+              if (!inBounds(variant, nr, nc) || isVoidTile(variant, nr, nc)) break;
+              const target = state.board[nr][nc];
+              if (target === null) {
+                addMove(nr, nc, 'normal');
+              } else if (target.color === piece.color) {
+                break;
+              } else {
+                addMove(nr, nc, 'capture');
+                if (!jumpedEnemy) jumpedEnemy = true;
+                else break;
+              }
+            }
+          }
+        } else if (eff === 'twin_boost') {
+          let hasTwin = false;
+          for (const [ar, ac] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+            const adj = state.board[r + ar]?.[c + ac];
+            if (adj && adj.color === piece.color && adj.defId === piece.defId) {
+              hasTwin = true;
+              break;
+            }
+          }
+          if (hasTwin) {
+            for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+              const nr = r + dr;
+              const nc = c + dc;
+              if (!inBounds(variant, nr, nc) || isVoidTile(variant, nr, nc)) continue;
+              const target = state.board[nr][nc];
+              if (target === null) addMove(nr, nc, 'normal');
+              else if (target.color !== piece.color) addMove(nr, nc, 'capture');
+            }
+          }
+        }
+        continue;
+      }
 
       if (block.kind === 'pawn_march') {
         const f = dirSign;
@@ -295,6 +533,91 @@ export function getPseudoLegalMoves(state: GameState, r: number, c: number): Mov
         continue;
       }
 
+      if (block.kind === 'edge_slide') {
+        if (onEdge) {
+          const limit = block.maxRange <= 0 ? Math.max(variant.width, variant.height) : block.maxRange;
+          for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+            for (let step = 1; step <= limit; step++) {
+              const nr = r + dr * step;
+              const nc = c + dc * step;
+              if (!inBounds(variant, nr, nc) || (!canPhaseWalls && isVoidTile(variant, nr, nc))) break;
+              if (isVoidTile(variant, nr, nc)) continue;
+              const target = state.board[nr][nc];
+              if (target === null) {
+                if (block.condition !== 'capture_only') addMove(nr, nc, 'normal');
+              } else if (target.color === piece.color) {
+                if (!canPhaseAllies && !block.canJumpAllies) break;
+              } else {
+                if (block.condition !== 'empty_only') addMove(nr, nc, 'capture');
+                break;
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      if (block.kind === 'royal_escort') {
+        if (boardStats.royalRow >= 0) {
+          const dist = Math.max(Math.abs(r - boardStats.royalRow), Math.abs(c - boardStats.royalCol));
+          const escortRad = block.maxRange <= 0 ? 2 : block.maxRange;
+          if (dist <= escortRad) {
+            for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+              const nr = r + dr;
+              const nc = c + dc;
+              if (!inBounds(variant, nr, nc) || isVoidTile(variant, nr, nc)) continue;
+              if (!checkBlockCondition(state, piece, r, c, nr, nc, block.condition, boardStats.materialDiff)) continue;
+              const target = state.board[nr][nc];
+              if (target === null) addMove(nr, nc, 'normal');
+              else if (target.color !== piece.color) addMove(nr, nc, 'capture');
+            }
+          }
+        }
+        continue;
+      }
+
+      if (block.kind === 'conditional_leap') {
+        if (onCenter || boardStats.materialDiff < 0) {
+          const vecs = getVectorsForBlock(
+            { ...block, directions: block.directions === 'orthogonal' ? 'knight_l' : block.directions },
+            piece.color
+          );
+          for (const [dr, dc] of vecs) {
+            const nr = r + dr;
+            const nc = c + dc;
+            if (!inBounds(variant, nr, nc) || isVoidTile(variant, nr, nc)) continue;
+            if (!checkBlockCondition(state, piece, r, c, nr, nc, block.condition, boardStats.materialDiff)) continue;
+            const target = state.board[nr][nc];
+            if (target === null) addMove(nr, nc, 'normal');
+            else if (target.color !== piece.color) addMove(nr, nc, 'capture');
+          }
+        }
+        continue;
+      }
+
+      if (block.kind === 'crooked_slide') {
+        const limit = block.maxRange <= 0 ? 4 : block.maxRange;
+        for (const side of [-1, 1]) {
+          let cr = r;
+          let cc = c;
+          for (let step = 1; step <= limit; step++) {
+            cr += dirSign;
+            cc += step % 2 === 1 ? side : -side;
+            if (!inBounds(variant, cr, cc) || isVoidTile(variant, cr, cc)) break;
+            const target = state.board[cr][cc];
+            if (target === null) {
+              if (block.condition !== 'capture_only') addMove(cr, cc, 'normal');
+            } else if (target.color === piece.color) {
+              if (!canPhaseAllies && !block.canJumpAllies) break;
+            } else {
+              if (block.condition !== 'empty_only') addMove(cr, cc, 'capture');
+              break;
+            }
+          }
+        }
+        continue;
+      }
+
       const vectors = getVectorsForBlock(block, piece.color);
 
       if (block.kind === 'step' || block.kind === 'leap') {
@@ -302,7 +625,7 @@ export function getPseudoLegalMoves(state: GameState, r: number, c: number): Mov
           const nr = r + dr;
           const nc = c + dc;
           if (!inBounds(variant, nr, nc) || isVoidTile(variant, nr, nc)) continue;
-          if (!checkBlockCondition(state, piece, r, c, nr, nc, block.condition)) continue;
+          if (!checkBlockCondition(state, piece, r, c, nr, nc, block.condition, boardStats.materialDiff)) continue;
           const target = state.board[nr][nc];
           if (target === null) addMove(nr, nc, 'normal');
           else if (target.color !== piece.color) addMove(nr, nc, 'capture');
@@ -314,16 +637,40 @@ export function getPseudoLegalMoves(state: GameState, r: number, c: number): Mov
           for (let step = 1; step <= limit; step++) {
             const nr = r + dr * step;
             const nc = c + dc * step;
-            if (!inBounds(variant, nr, nc) || isVoidTile(variant, nr, nc)) break;
+            if (!inBounds(variant, nr, nc)) break;
+            if (isVoidTile(variant, nr, nc)) {
+              if (canPhaseWalls && block.kind === 'slide') continue;
+              break;
+            }
             const target = state.board[nr][nc];
             if (target === null) {
               if (block.condition !== 'capture_only') addMove(nr, nc, 'normal');
-              // Ice tile lets sliding continue, normal flow already continues
             } else if (target.color === piece.color) {
               if (!canPhaseAllies && !block.canJumpAllies) break;
             } else {
               if (block.condition !== 'empty_only') addMove(nr, nc, 'capture');
               break;
+            }
+          }
+        }
+      } else if (block.kind === 'trample') {
+        const limit = block.maxRange <= 0 ? Math.max(variant.width, variant.height) : block.maxRange;
+        for (const [dr, dc] of vectors) {
+          if (dr === 0 && dc === 0) continue;
+          let jumpedEnemy = false;
+          for (let step = 1; step <= limit; step++) {
+            const nr = r + dr * step;
+            const nc = c + dc * step;
+            if (!inBounds(variant, nr, nc) || isVoidTile(variant, nr, nc)) break;
+            const target = state.board[nr][nc];
+            if (target === null) {
+              if (block.condition !== 'capture_only') addMove(nr, nc, 'normal');
+            } else if (target.color === piece.color) {
+              if (!canPhaseAllies && !block.canJumpAllies) break;
+            } else {
+              if (block.condition !== 'empty_only') addMove(nr, nc, 'capture');
+              if (!jumpedEnemy) jumpedEnemy = true;
+              else break;
             }
           }
         }
@@ -345,9 +692,12 @@ export function getPseudoLegalMoves(state: GameState, r: number, c: number): Mov
             }
           }
         }
-      } else if (block.kind === 'grasshopper') {
+      } else if (block.kind === 'grasshopper' || block.kind === 'diagonal_hop') {
+        const useVecs = block.kind === 'diagonal_hop' && block.directions === 'orthogonal'
+          ? [[-1, -1], [-1, 1], [1, -1], [1, 1]] as [number, number][]
+          : vectors;
         const limit = block.maxRange <= 0 ? Math.max(variant.width, variant.height) : block.maxRange;
-        for (const [dr, dc] of vectors) {
+        for (const [dr, dc] of useVecs) {
           for (let step = 1; step < limit; step++) {
             const nr = r + dr * step;
             const nc = c + dc * step;
@@ -394,8 +744,11 @@ export function getPseudoLegalMoves(state: GameState, r: number, c: number): Mov
       }
     }
 
-    // Extra ability grants if not already in blocks
-    if (def.abilities.includes('ranged_shot') && !def.blocks.some((b) => b.kind === 'ranged_strike')) {
+    // Extra legacy ability grants if not already in blocks
+    if (
+      def.abilities.includes('ranged_shot') &&
+      !def.blocks.some((b) => b.enabled !== false && (b.kind === 'ranged_strike' || (b.kind === 'special_ability' && b.specialAbilityEffect === 'ranged_shot')))
+    ) {
       for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
         for (let step = 1; step <= 3; step++) {
           const nr = r + dr * step;
@@ -409,7 +762,10 @@ export function getPseudoLegalMoves(state: GameState, r: number, c: number): Mov
         }
       }
     }
-    if (def.abilities.includes('swap_ally') && !def.blocks.some((b) => b.kind === 'swap_ally')) {
+    if (
+      def.abilities.includes('swap_ally') &&
+      !def.blocks.some((b) => b.enabled !== false && (b.kind === 'swap_ally' || (b.kind === 'special_ability' && b.specialAbilityEffect === 'swap_ally')))
+    ) {
       for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
         for (let step = 1; step <= 2; step++) {
           const nr = r + dr * step;
@@ -515,6 +871,272 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
   const { variant } = next;
   const opp: Color = state.turn === 'w' ? 'b' : 'w';
 
+  const handlePhoenixRebirth = (captured: PieceInstance, capDef?: PieceDefinition) => {
+    if (!capDef || capDef.isRoyal || captured.rebirthUsed || !hasSpecialAbility(capDef, 'phoenix_rebirth')) return;
+    const zone = variant.startZones[captured.color] || [];
+    for (const [zr, zc] of zone) {
+      if (inBounds(variant, zr, zc) && !isVoidTile(variant, zr, zc) && next.board[zr][zc] === null) {
+        next.board[zr][zc] = {
+          ...captured,
+          rebirthUsed: true,
+          frozenTurns: 0,
+          shield: getInitialShieldCount(capDef),
+        };
+        return;
+      }
+    }
+    next.reserves[captured.color].push(captured.defId);
+  };
+
+  const applyAfterCaptureEffects = (
+    attacker: PieceInstance,
+    attackerDef: PieceDefinition | undefined,
+    landR: number,
+    landC: number,
+    fr: number,
+    fc: number,
+    capturedDefId: string | null,
+    capturedColor: Color | null
+  ) => {
+    if (!attackerDef || !capturedDefId) return;
+    const blocks = getAfterCaptureBlocks(attackerDef);
+    if (blocks.length === 0) return;
+
+    let curR = landR;
+    let curC = landC;
+
+    for (const blk of blocks) {
+      const eff = blk.afterCaptureEffect as AfterCaptureEffectId;
+      const rad = Math.max(1, Math.min(3, blk.effectRadius ?? 1));
+      const dur = Math.max(1, Math.min(4, blk.effectDuration ?? 2));
+      const targetFilter = blk.effectTarget || 'non_royal';
+
+      switch (eff) {
+        case 'explode_area': {
+          for (let dr = -rad; dr <= rad; dr++) {
+            for (let dc = -rad; dc <= rad; dc++) {
+              const ar = curR + dr;
+              const ac = curC + dc;
+              if (!inBounds(variant, ar, ac)) continue;
+              const v = next.board[ar][ac];
+              if (!v) continue;
+              const vDef = variant.pieces[v.defId];
+              if (targetFilter === 'enemies' && v.color === state.turn) continue;
+              if (targetFilter === 'allies' && v.color !== state.turn) continue;
+              if ((dr !== 0 || dc !== 0) && targetFilter !== 'all' && vDef?.isRoyal) continue;
+              if (v.shield > 0) v.shield -= 1;
+              else next.board[ar][ac] = null;
+            }
+          }
+          break;
+        }
+        case 'convert_captured': {
+          const maxCp = blk.valueLimit ?? 400;
+          if (
+            capturedColor === opp &&
+            !variant.pieces[capturedDefId]?.isRoyal &&
+            (variant.pieces[capturedDefId]?.baseValue || 0) <= maxCp
+          ) {
+            const spot: [number, number] | null =
+              next.board[fr]?.[fc] === null
+                ? [fr, fc]
+                : (() => {
+                    for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+                      const ar = curR + dr;
+                      const ac = curC + dc;
+                      if (inBounds(variant, ar, ac) && !isVoidTile(variant, ar, ac) && next.board[ar][ac] === null) {
+                        return [ar, ac];
+                      }
+                    }
+                    return null;
+                  })();
+            if (spot) {
+              next.board[spot[0]][spot[1]] = {
+                id: `p_${instanceSeq++}_conv`,
+                defId: capturedDefId,
+                color: state.turn,
+                hasMoved: true,
+                frozenTurns: 0,
+                shield: 0,
+              };
+            }
+          }
+          break;
+        }
+        case 'gain_shield': {
+          const pieceOnBoard = next.board[curR]?.[curC];
+          if (pieceOnBoard) {
+            pieceOnBoard.shield = Math.min(4, pieceOnBoard.shield + dur);
+          }
+          break;
+        }
+        case 'extra_turn': {
+          const pieceOnBoard = next.board[curR]?.[curC];
+          if (pieceOnBoard && !pieceOnBoard.extraTurnUsed) {
+            pieceOnBoard.extraTurnUsed = true;
+            next.extraTurnColor = state.turn;
+          }
+          break;
+        }
+        case 'freeze_neighbors': {
+          for (let dr = -rad; dr <= rad; dr++) {
+            for (let dc = -rad; dc <= rad; dc++) {
+              if (dr === 0 && dc === 0) continue;
+              const ar = curR + dr;
+              const ac = curC + dc;
+              if (!inBounds(variant, ar, ac)) continue;
+              const adj = next.board[ar][ac];
+              if (adj && adj.color === opp) {
+                adj.frozenTurns = Math.max(adj.frozenTurns, dur);
+              }
+            }
+          }
+          break;
+        }
+        case 'seismic_push': {
+          for (let dr = -rad; dr <= rad; dr++) {
+            for (let dc = -rad; dc <= rad; dc++) {
+              if (dr === 0 && dc === 0) continue;
+              const ar = curR + dr;
+              const ac = curC + dc;
+              if (!inBounds(variant, ar, ac)) continue;
+              const adj = next.board[ar][ac];
+              if (adj && adj.color === opp && !variant.pieces[adj.defId]?.isRoyal && !hasSpecialAbility(variant.pieces[adj.defId], 'anchor_immune')) {
+                const pr = ar + Math.sign(dr);
+                const pc = ac + Math.sign(dc);
+                if (inBounds(variant, pr, pc) && !isVoidTile(variant, pr, pc) && next.board[pr][pc] === null) {
+                  next.board[pr][pc] = adj;
+                  next.board[ar][ac] = null;
+                }
+              }
+            }
+          }
+          break;
+        }
+        case 'morph_captured': {
+          const pieceOnBoard = next.board[curR]?.[curC];
+          const targetForm = blk.effectSpawnDefId && blk.effectSpawnDefId !== 'captured'
+            ? blk.effectSpawnDefId
+            : capturedDefId;
+          if (pieceOnBoard && targetForm && variant.pieces[targetForm] && !variant.pieces[targetForm].isRoyal && !attackerDef.isRoyal) {
+            pieceOnBoard.defId = targetForm;
+          }
+          break;
+        }
+        case 'heal_allies': {
+          for (let dr = -rad; dr <= rad; dr++) {
+            for (let dc = -rad; dc <= rad; dc++) {
+              const ar = curR + dr;
+              const ac = curC + dc;
+              if (!inBounds(variant, ar, ac)) continue;
+              const adj = next.board[ar][ac];
+              if (adj && adj.color === state.turn) {
+                adj.shield = Math.min(3, adj.shield + 1);
+                adj.frozenTurns = 0;
+              }
+            }
+          }
+          break;
+        }
+        case 'lay_trap': {
+          ensureMutableSpecialTiles(next);
+          const tileToPlace: SpecialTileType = blk.effectTileType || 'trap';
+          if (inBounds(next.variant, fr, fc)) {
+            next.variant.specialTiles[fr][fc] = { type: tileToPlace };
+          }
+          break;
+        }
+        case 'summon_ally': {
+          const spawnId = blk.effectSpawnDefId && variant.pieces[blk.effectSpawnDefId] ? blk.effectSpawnDefId : 'pawn';
+          if (variant.pieces[spawnId] && next.board[fr]?.[fc] === null && !isVoidTile(variant, fr, fc)) {
+            next.board[fr][fc] = {
+              id: `p_${instanceSeq++}_ac_sum`,
+              defId: spawnId,
+              color: state.turn,
+              hasMoved: true,
+              frozenTurns: 0,
+              shield: getInitialShieldCount(variant.pieces[spawnId]),
+            };
+          }
+          break;
+        }
+        case 'retreat_origin': {
+          const pieceOnBoard = next.board[curR]?.[curC];
+          if (pieceOnBoard && (curR !== fr || curC !== fc) && next.board[fr]?.[fc] === null && !isVoidTile(variant, fr, fc)) {
+            next.board[fr][fc] = pieceOnBoard;
+            next.board[curR][curC] = null;
+            curR = fr;
+            curC = fc;
+          }
+          break;
+        }
+        case 'scorch_void': {
+          ensureMutableSpecialTiles(next);
+          if (inBounds(next.variant, fr, fc) && !next.board[fr][fc]) {
+            next.variant.specialTiles[fr][fc] = { type: 'void' };
+          }
+          break;
+        }
+        case 'ricochet_leap': {
+          const pieceOnBoard = next.board[curR]?.[curC];
+          if (pieceOnBoard) {
+            outer: for (let dr = -rad; dr <= rad; dr++) {
+              for (let dc = -rad; dc <= rad; dc++) {
+                if (dr === 0 && dc === 0) continue;
+                const ar = curR + dr;
+                const ac = curC + dc;
+                if (
+                  inBounds(variant, ar, ac) &&
+                  !isVoidTile(variant, ar, ac) &&
+                  next.board[ar][ac] === null &&
+                  getTileType(variant, ar, ac) !== 'trap'
+                ) {
+                  next.board[ar][ac] = pieceOnBoard;
+                  next.board[curR][curC] = null;
+                  curR = ar;
+                  curC = ac;
+                  break outer;
+                }
+              }
+            }
+          }
+          break;
+        }
+        case 'stockpile_reserve': {
+          const reserveId = blk.effectSpawnDefId && variant.pieces[blk.effectSpawnDefId]
+            ? blk.effectSpawnDefId
+            : capturedDefId;
+          if (reserveId && !variant.pieces[reserveId]?.isRoyal) {
+            next.reserves[state.turn].push(reserveId);
+          }
+          break;
+        }
+        case 'strip_shields': {
+          for (let dr = -rad; dr <= rad; dr++) {
+            for (let dc = -rad; dc <= rad; dc++) {
+              const ar = curR + dr;
+              const ac = curC + dc;
+              if (!inBounds(variant, ar, ac)) continue;
+              const adj = next.board[ar][ac];
+              if (adj && adj.color === opp && adj.shield > 0) {
+                adj.shield = Math.max(0, adj.shield - dur);
+              }
+            }
+          }
+          break;
+        }
+        case 'sanctify_square': {
+          ensureMutableSpecialTiles(next);
+          const tileChoice: SpecialTileType = blk.effectTileType || 'sanctuary';
+          if (inBounds(next.variant, curR, curC)) {
+            next.variant.specialTiles[curR][curC] = { type: tileChoice };
+          }
+          break;
+        }
+      }
+    }
+  };
+
   // Decrement freeze counters for active player's pieces at end of turn later
   if (move.action === 'drop' && move.dropDefId) {
     const idx = next.reserves[state.turn].indexOf(move.dropDefId);
@@ -526,7 +1148,7 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
       color: state.turn,
       hasMoved: true,
       frozenTurns: 0,
-      shield: def?.abilities.includes('shield_armor') ? 1 : 0,
+      shield: getInitialShieldCount(def),
     };
     next.enPassantTarget = null;
   } else {
@@ -543,17 +1165,31 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
       next.enPassantTarget = null;
     } else if (move.action === 'ranged_shot') {
       const target = next.board[tr][tc];
+      let killedDefId: string | null = null;
+      let killedColor: Color | null = null;
       if (target) {
+        const targetDef = variant.pieces[target.defId];
         if (target.shield > 0) {
           target.shield -= 1;
         } else {
-          if (variant.rules.allowDrops && !variant.pieces[target.defId]?.isRoyal) {
+          killedDefId = target.defId;
+          killedColor = target.color;
+          if (variant.rules.allowDrops && !targetDef?.isRoyal) {
             next.reserves[state.turn].push(target.defId);
           }
           next.board[tr][tc] = null;
+          handlePhoenixRebirth(target, targetDef);
+        }
+        if (hasSpecialAbility(targetDef, 'thorns_retaliate')) {
+          const thornsBlk = getSpecialAbilityBlocks(targetDef, 'thorns_retaliate')[0];
+          moving.frozenTurns = Math.max(moving.frozenTurns, thornsBlk?.effectDuration || 2);
         }
       }
       moving.hasMoved = true;
+      if (killedDefId) {
+        moving.captureCount = (moving.captureCount || 0) + 1;
+        applyAfterCaptureEffects(moving, movingDef, fr, fc, fr, fc, killedDefId, killedColor);
+      }
       next.enPassantTarget = null;
     } else if (move.action === 'castle') {
       const dir = tc > fc ? 1 : -1;
@@ -574,6 +1210,7 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
       next.enPassantTarget = null;
     } else {
       let target = next.board[tr][tc];
+      let capturedInstance: PieceInstance | null = target;
       let capturedColor: Color | null = target ? target.color : null;
       let capturedDefId: string | null = target ? target.defId : null;
 
@@ -583,6 +1220,7 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
         const capR = tr + epDir;
         const epPiece = next.board[capR]?.[tc];
         if (epPiece) {
+          capturedInstance = epPiece;
           capturedColor = epPiece.color;
           capturedDefId = epPiece.defId;
           next.board[capR][tc] = null;
@@ -592,7 +1230,11 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
       // Shield absorption
       if (target && target.shield > 0) {
         target.shield -= 1;
-        // Attacker stays in place or bounces back, shield consumed
+        const tDef = variant.pieces[target.defId];
+        if (hasSpecialAbility(tDef, 'thorns_retaliate')) {
+          const thornsBlk = getSpecialAbilityBlocks(tDef, 'thorns_retaliate')[0];
+          moving.frozenTurns = Math.max(moving.frozenTurns, thornsBlk?.effectDuration || 2);
+        }
         moving.hasMoved = true;
         next.enPassantTarget = null;
       } else {
@@ -614,13 +1256,14 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
           ...moving,
           defId: finalDefId,
           hasMoved: true,
-          shield: finalDefId !== moving.defId && finalDef?.abilities.includes('shield_armor') ? 1 : moving.shield,
+          captureCount: (moving.captureCount || 0) + (capturedDefId ? 1 : 0),
+          shield: finalDefId !== moving.defId ? getInitialShieldCount(finalDef) : moving.shield,
         };
 
-        // Ice sliding momentum: if landing on ice and not capturing, slide 1 more empty square if straight
+        // Ice sliding momentum (skipped if anchor_immune)
         let landR = destR;
         let landC = destC;
-        if (getTileType(variant, destR, destC) === 'ice' && !capturedDefId) {
+        if (getTileType(variant, destR, destC) === 'ice' && !capturedDefId && !hasSpecialAbility(finalDef, 'anchor_immune')) {
           const sdr = Math.sign(tr - fr);
           const sdc = Math.sign(tc - fc);
           if (Math.abs(tr - fr) <= 1 || Math.abs(tc - fc) <= 1 || Math.abs(tr - fr) === Math.abs(tc - fc)) {
@@ -633,8 +1276,8 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
           }
         }
 
-        // Trap hazard: landing on trap removes non-royal piece or strips shield
-        if (getTileType(variant, landR, landC) === 'trap' && !finalDef?.isRoyal) {
+        // Trap hazard (skipped if anchor_immune or royal)
+        if (getTileType(variant, landR, landC) === 'trap' && !finalDef?.isRoyal && !hasSpecialAbility(finalDef, 'anchor_immune')) {
           if (placed.shield > 0) {
             placed.shield -= 1;
             next.board[landR][landC] = placed;
@@ -648,9 +1291,20 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
           next.board[landR][landC] = placed;
         }
 
-        // Abilities resolution
+        if (capturedInstance && capturedDefId) {
+          const capDef = variant.pieces[capturedDefId];
+          if (hasSpecialAbility(capDef, 'thorns_retaliate') && next.board[landR][landC]) {
+            const thornsBlk = getSpecialAbilityBlocks(capDef, 'thorns_retaliate')[0];
+            next.board[landR][landC]!.frozenTurns = Math.max(
+              next.board[landR][landC]!.frozenTurns,
+              thornsBlk?.effectDuration || 2
+            );
+          }
+          handlePhoenixRebirth(capturedInstance, capDef);
+        }
+
+        // Legacy Abilities & Special Ability Block resolution
         if (movingDef) {
-          // Atomic explosion on capture
           if (capturedDefId && movingDef.abilities.includes('atomic_explode')) {
             for (let dr = -1; dr <= 1; dr++) {
               for (let dc = -1; dc <= 1; dc++) {
@@ -658,7 +1312,7 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
                 const ac = landC + dc;
                 if (!inBounds(variant, ar, ac)) continue;
                 const victim = next.board[ar][ac];
-                if (victim && (dr === 0 && dc === 0 || !variant.pieces[victim.defId]?.isRoyal)) {
+                if (victim && ((dr === 0 && dc === 0) || !variant.pieces[victim.defId]?.isRoyal)) {
                   if (victim.shield > 0) victim.shield -= 1;
                   else next.board[ar][ac] = null;
                 }
@@ -666,7 +1320,6 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
             }
           }
 
-          // Convert enemy on capture
           if (
             capturedDefId &&
             capturedColor === opp &&
@@ -684,25 +1337,54 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
             };
           }
 
-          // Summon pawn on long move
           if (
-            movingDef.abilities.includes('summon_pawn') &&
+            hasSpecialAbility(movingDef, 'summon_pawn') &&
             !moving.hasMoved &&
             Math.max(Math.abs(tr - fr), Math.abs(tc - fc)) >= 2 &&
-            next.board[fr][fc] === null &&
-            variant.pieces['pawn']
+            next.board[fr][fc] === null
           ) {
-            next.board[fr][fc] = {
-              id: `p_${instanceSeq++}_sum`,
-              defId: 'pawn',
-              color: state.turn,
-              hasMoved: true,
-              frozenTurns: 0,
-              shield: 0,
-            };
+            const sumBlk = getSpecialAbilityBlocks(movingDef, 'summon_pawn')[0];
+            const spawnId = sumBlk?.effectSpawnDefId && variant.pieces[sumBlk.effectSpawnDefId] ? sumBlk.effectSpawnDefId : 'pawn';
+            if (variant.pieces[spawnId]) {
+              next.board[fr][fc] = {
+                id: `p_${instanceSeq++}_sum`,
+                defId: spawnId,
+                color: state.turn,
+                hasMoved: true,
+                frozenTurns: 0,
+                shield: getInitialShieldCount(variant.pieces[spawnId]),
+              };
+            }
           }
 
-          // Freeze aura / target
+          if (hasSpecialAbility(movingDef, 'bodyguard_aura')) {
+            for (let dr = -1; dr <= 1; dr++) {
+              for (let dc = -1; dc <= 1; dc++) {
+                if (dr === 0 && dc === 0) continue;
+                const ar = landR + dr;
+                const ac = landC + dc;
+                const adj = next.board[ar]?.[ac];
+                if (adj && adj.color === state.turn && adj.shield === 0) {
+                  adj.shield = 1;
+                }
+              }
+            }
+          }
+
+          if (hasSpecialAbility(movingDef, 'haste_allies')) {
+            for (let dr = -1; dr <= 1; dr++) {
+              for (let dc = -1; dc <= 1; dc++) {
+                if (dr === 0 && dc === 0) continue;
+                const ar = landR + dr;
+                const ac = landC + dc;
+                const adj = next.board[ar]?.[ac];
+                if (adj && adj.color === state.turn && adj.frozenTurns > 0) {
+                  adj.frozenTurns = 0;
+                }
+              }
+            }
+          }
+
           if (movingDef.abilities.includes('freeze_aura') || movingDef.abilities.includes('freeze_target')) {
             let frozeOne = false;
             for (let dr = -1; dr <= 1; dr++) {
@@ -726,7 +1408,6 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
             }
           }
 
-          // Push back adjacent enemies when not capturing
           if (!capturedDefId && movingDef.abilities.includes('push_back')) {
             for (let dr = -1; dr <= 1; dr++) {
               for (let dc = -1; dc <= 1; dc++) {
@@ -735,7 +1416,7 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
                 const ac = landC + dc;
                 if (!inBounds(variant, ar, ac)) continue;
                 const adj = next.board[ar][ac];
-                if (adj && adj.color === opp && !variant.pieces[adj.defId]?.isRoyal) {
+                if (adj && adj.color === opp && !variant.pieces[adj.defId]?.isRoyal && !hasSpecialAbility(variant.pieces[adj.defId], 'anchor_immune')) {
                   const pr = ar + dr;
                   const pc = ac + dc;
                   if (inBounds(variant, pr, pc) && !isVoidTile(variant, pr, pc) && next.board[pr][pc] === null) {
@@ -746,6 +1427,9 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
               }
             }
           }
+
+          // New Scratch "Después de Comer" Blocks
+          applyAfterCaptureEffects(placed, movingDef, landR, landC, fr, fc, capturedDefId, capturedColor);
         }
 
         // En passant tracking for 2-square pawn push
@@ -758,9 +1442,9 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
     }
   }
 
-  // Tick down frozen timers for the player who just finished moving, and next player
-  for (let rr = 0; rr < variant.height; rr++) {
-    for (let cc = 0; cc < variant.width; cc++) {
+  // Tick down frozen timers for the player who just finished moving
+  for (let rr = 0; rr < next.variant.height; rr++) {
+    for (let cc = 0; cc < next.variant.width; cc++) {
       const p = next.board[rr][cc];
       if (p && p.color === state.turn && p.frozenTurns > 0) {
         p.frozenTurns -= 1;
@@ -770,8 +1454,13 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
 
   next.lastMove = move;
   next.history.push({ move, color: state.turn });
-  next.turn = opp;
-  if (state.turn === 'b') next.moveNumber += 1;
+  if (next.extraTurnColor === state.turn) {
+    next.turn = state.turn;
+    next.extraTurnColor = null;
+  } else {
+    next.turn = opp;
+    if (state.turn === 'b') next.moveNumber += 1;
+  }
 
   return next;
 }
@@ -986,20 +1675,38 @@ export function applyMove(state: GameState, move: Move): GameState {
   }
 
   // 5. Legal move availability (Checkmate / Stalemate)
-  const oppMoves = getAllLegalMoves(next, opp);
-  if (oppMoves.length === 0) {
-    if (oppInCheck || variant.rules.victoryMode === 'elimination') {
-      next.status = 'checkmate';
-      next.winner = mover;
-      next.winReason = oppInCheck ? 'Jaque mate' : 'Sin movimientos disponibles';
-      const lastHist = next.history[next.history.length - 1];
-      if (lastHist) lastHist.move = { ...lastHist.move, notation: lastHist.move.notation.replace(/\+$/, '') + '#' };
+  const nextTurnMoves = getAllLegalMoves(next, next.turn);
+  if (nextTurnMoves.length === 0) {
+    if (next.turn === mover) {
+      // Fallback: if extra turn leaves mover with no legal moves, pass turn to opponent
+      next.turn = opp;
+      const oppFallback = getAllLegalMoves(next, opp);
+      if (oppFallback.length === 0) {
+        if (oppInCheck || variant.rules.victoryMode === 'elimination') {
+          next.status = 'checkmate';
+          next.winner = mover;
+          next.winReason = oppInCheck ? 'Jaque mate' : 'Sin movimientos disponibles';
+        } else {
+          next.status = 'stalemate';
+          next.winner = null;
+          next.winReason = 'Tablas por ahogado';
+        }
+        return next;
+      }
     } else {
-      next.status = 'stalemate';
-      next.winner = null;
-      next.winReason = 'Tablas por ahogado';
+      if (oppInCheck || variant.rules.victoryMode === 'elimination') {
+        next.status = 'checkmate';
+        next.winner = mover;
+        next.winReason = oppInCheck ? 'Jaque mate' : 'Sin movimientos disponibles';
+        const lastHist = next.history[next.history.length - 1];
+        if (lastHist) lastHist.move = { ...lastHist.move, notation: lastHist.move.notation.replace(/\+$/, '') + '#' };
+      } else {
+        next.status = 'stalemate';
+        next.winner = null;
+        next.winReason = 'Tablas por ahogado';
+      }
+      return next;
     }
-    return next;
   }
 
   // 6. Max turns draw

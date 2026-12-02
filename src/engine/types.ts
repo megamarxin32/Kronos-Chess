@@ -42,14 +42,63 @@ export type BlockKind =
   | 'nightrider'
   | 'berolina'
   | 'ranged_strike'
-  | 'swap_ally';
+  | 'swap_ally'
+  | 'trample'
+  | 'crooked_slide'
+  | 'edge_slide'
+  | 'diagonal_hop'
+  | 'royal_escort'
+  | 'conditional_leap'
+  | 'after_capture'
+  | 'special_ability';
 
 export type BlockCondition =
   | 'always'
   | 'empty_only'
   | 'capture_only'
   | 'first_move_only'
-  | 'on_special_tile';
+  | 'on_special_tile'
+  | 'after_move_3'
+  | 'low_material'
+  | 'enemy_adjacent';
+
+export type AfterCaptureEffectId =
+  | 'explode_area'
+  | 'convert_captured'
+  | 'gain_shield'
+  | 'extra_turn'
+  | 'freeze_neighbors'
+  | 'seismic_push'
+  | 'morph_captured'
+  | 'heal_allies'
+  | 'lay_trap'
+  | 'summon_ally'
+  | 'retreat_origin'
+  | 'scorch_void'
+  | 'ricochet_leap'
+  | 'stockpile_reserve'
+  | 'strip_shields'
+  | 'sanctify_square';
+
+export type SpecialAbilityBlockId =
+  | 'phase_allies'
+  | 'shield_armor'
+  | 'ranged_shot'
+  | 'swap_ally'
+  | 'summon_pawn'
+  | 'bodyguard_aura'
+  | 'terrain_adapt'
+  | 'phase_walls'
+  | 'haste_allies'
+  | 'thorns_retaliate'
+  | 'anchor_immune'
+  | 'sanctuary_warp'
+  | 'trample_enemies'
+  | 'phoenix_rebirth'
+  | 'shadow_cloak'
+  | 'twin_boost';
+
+export type EffectTargetFilter = 'all' | 'enemies' | 'allies' | 'non_royal' | 'captured';
 
 export type DirectionGroup =
   | 'orthogonal'
@@ -74,6 +123,16 @@ export interface MovementBlock {
   condition: BlockCondition;
   canJumpAllies?: boolean;
   label?: string;
+  enabled?: boolean;
+  // Customization fields for Scratch "Después de Comer" & "Habilidad Especial" blocks
+  afterCaptureEffect?: AfterCaptureEffectId;
+  specialAbilityEffect?: SpecialAbilityBlockId;
+  effectRadius?: number; // 1..3
+  effectDuration?: number; // 1..4 turns or charges
+  effectTarget?: EffectTargetFilter;
+  effectSpawnDefId?: string; // piece defId for summon/morph/convert
+  effectTileType?: SpecialTileType; // tile placed by trap/sanctify/lay_trap
+  valueLimit?: number; // max cp for convert/morph
 }
 
 export type AbilityId =
@@ -135,6 +194,9 @@ export interface PieceInstance {
   hasMoved: boolean;
   frozenTurns: number;
   shield: number;
+  captureCount?: number;
+  rebirthUsed?: boolean;
+  extraTurnUsed?: boolean;
 }
 
 export type VictoryMode =
@@ -235,6 +297,7 @@ export interface GameState {
   status: GameStatus;
   winner: Color | null;
   winReason: string | null;
+  extraTurnColor?: Color | null;
 }
 
 export interface ChatMessage {
@@ -304,4 +367,35 @@ export interface EvalResult {
   whiteWinPct: number;
   label: string;
 }
+
+export interface GitHubBoardEntry {
+  id: string;
+  variant: VariantDefinition;
+  repoFullName: string;
+  filePath: string;
+  sourceUrl: string;
+  htmlUrl?: string;
+  downloadedById: string;
+  downloadedByName: string;
+  downloadedAt: number;
+  accountSavesCount: number;
+}
+
+export interface GitHubRepoSearchResult {
+  fullName: string;
+  description: string;
+  htmlUrl: string;
+  defaultBranch: string;
+  stars: number;
+  updatedAt: string;
+}
+
+export interface GitHubRepoFileEntry {
+  name: string;
+  path: string;
+  downloadUrl: string;
+  htmlUrl: string;
+  size: number;
+}
+
 

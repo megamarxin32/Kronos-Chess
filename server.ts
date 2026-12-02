@@ -4,18 +4,22 @@ import path from 'path';
 import express from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { WebSocket, WebSocketServer } from 'ws';
-import { buildPresetVariants } from './src/engine/presets';
+import { buildPresetVariants, createStandardPieceCatalog } from './src/engine/presets';
 import { applyMove, createInitialGameState, getAllLegalMoves } from './src/engine/rules';
 import type {
   ActivityStatus,
   ChatMessage,
   Color,
+  GitHubBoardEntry,
+  GitHubRepoFileEntry,
+  GitHubRepoSearchResult,
   Move,
   MultiplayerRoomState,
   PlayerAccount,
   PublicPlayerInfo,
   RoomPlayer,
   RoomSummary,
+  SpecialTile,
   VariantDefinition,
 } from './src/engine/types';
 
@@ -38,6 +42,7 @@ interface StoredPlayer extends PlayerAccount {
 
 interface PersistedStore {
   communityVariants: VariantDefinition[];
+  githubBoards: GitHubBoardEntry[];
   profiles: Record<string, SavedProfile>;
   players: Record<string, StoredPlayer>;
 }
@@ -62,6 +67,7 @@ function loadStore(): PersistedStore {
       const parsed = JSON.parse(raw) as PersistedStore;
       return {
         communityVariants: Array.isArray(parsed.communityVariants) ? parsed.communityVariants : [],
+        githubBoards: Array.isArray(parsed.githubBoards) ? parsed.githubBoards : [],
         profiles: parsed.profiles || {},
         players: parsed.players || {},
       };
@@ -71,7 +77,7 @@ function loadStore(): PersistedStore {
   }
   // Seed with featured presets as initial community showcase
   const seeded = buildPresetVariants().slice(0, 6);
-  return { communityVariants: seeded, profiles: {}, players: {} };
+  return { communityVariants: seeded, githubBoards: [], profiles: {}, players: {} };
 }
 
 function saveStore(store: PersistedStore) {
@@ -250,6 +256,320 @@ function validateVariantPayload(v: unknown): v is VariantDefinition {
   if (!obj.pieces || typeof obj.pieces !== 'object') return false;
   if (!Array.isArray(obj.initialBoard) || obj.initialBoard.length !== obj.height) return false;
   return true;
+}
+
+const ALLOWED_GITHUB_HOSTS = new Set([
+  'github.com',
+  'raw.githubusercontent.com',
+  'api.github.com',
+  'gist.github.com',
+  'gist.githubusercontent.com',
+]);
+
+function assertSafeGitHubUrl(urlStr: string): URL {
+  const parsed = new URL(urlStr);
+  if (parsed.protocol !== 'https:' || !ALLOWED_GITHUB_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error('URL no permitida: solo se aceptan dominios oficiales de GitHub por HTTPS.');
+  }
+  return parsed;
+}
+
+async function fetchGitHubText(urlStr: string): Promise<string> {
+  const url = assertSafeGitHubUrl(urlStr);
+  const res = await fetch(url.toString(), {
+    headers: {
+      'User-Agent': 'Kronos-Chess-Studio/1.0',
+      Accept: 'application/vnd.github+json, application/json, text/plain',
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    throw new Error(`GitHub respondió con estado ${res.status}.`);
+  }
+  const text = await res.text();
+  if (text.length > 1_500_000) {
+    throw new Error('El archivo en GitHub supera el límite de 1.5 MB.');
+  }
+  return text;
+}
+
+async function fetchGitHubJson<T>(urlStr: string): Promise<T> {
+  const text = await fetchGitHubText(urlStr);
+  return JSON.parse(text) as T;
+}
+
+const IGNORED_GITHUB_JSON_NAMES = new Set([
+  'package.json',
+  'package-lock.json',
+  'tsconfig.json',
+  'tsconfig.node.json',
+  'jsconfig.json',
+  '.eslintrc.json',
+  '.prettierrc.json',
+  'composer.json',
+  'manifest.json',
+]);
+
+function parseFenPlacementToBoard(fenStr: string): {
+  width: number;
+  height: number;
+  board: VariantDefinition['initialBoard'];
+} | null {
+  const placement = fenStr.trim().split(/\s+/)[0];
+  if (!placement || !placement.includes('/')) return null;
+  const ranks = placement.split('/');
+  if (ranks.length < 4 || ranks.length > 12) return null;
+
+  const charMap: Record<string, string> = {
+    k: 'king',
+    q: 'queen',
+    r: 'rook',
+    b: 'bishop',
+    n: 'knight',
+    p: 'pawn',
+    a: 'archbishop',
+    c: 'chancellor',
+    g: 'golem',
+    d: 'dragon',
+    w: 'wizard',
+  };
+
+  const parsedRows: VariantDefinition['initialBoard'] = [];
+  let maxCols = 0;
+
+  for (const rank of ranks) {
+    const row: VariantDefinition['initialBoard'][number] = [];
+    let numBuf = '';
+    for (const ch of rank) {
+      if (/\d/.test(ch)) {
+        numBuf += ch;
+      } else {
+        if (numBuf) {
+          const emptyCount = Math.min(12, Number(numBuf));
+          for (let i = 0; i < emptyCount; i++) row.push(null);
+          numBuf = '';
+        }
+        const lower = ch.toLowerCase();
+        const defId = charMap[lower];
+        if (!defId) return null;
+        const color: Color = ch === ch.toUpperCase() ? 'w' : 'b';
+        row.push({ defId, color });
+      }
+    }
+    if (numBuf) {
+      const emptyCount = Math.min(12, Number(numBuf));
+      for (let i = 0; i < emptyCount; i++) row.push(null);
+    }
+    if (row.length < 4 || row.length > 12) return null;
+    maxCols = Math.max(maxCols, row.length);
+    parsedRows.push(row);
+  }
+
+  const normalized = parsedRows.map((row) =>
+    Array.from({ length: maxCols }, (_, c) => row[c] || null)
+  );
+  return { width: maxCols, height: normalized.length, board: normalized };
+}
+
+function normalizeGitHubVariantPayload(
+  rawObj: unknown,
+  fallbackTitle: string
+): VariantDefinition | null {
+  if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) return null;
+  const obj = rawObj as Record<string, unknown>;
+  const standardPieces = createStandardPieceCatalog();
+
+  const rawTitle =
+    typeof obj.title === 'string' && obj.title.trim().length >= 2
+      ? obj.title
+      : typeof obj.name === 'string' && obj.name.trim().length >= 2
+        ? obj.name
+        : fallbackTitle;
+  const title = sanitizeText(rawTitle, 80) || 'Tablero de GitHub';
+
+  const rawPieces =
+    obj.pieces && typeof obj.pieces === 'object' && !Array.isArray(obj.pieces)
+      ? (obj.pieces as VariantDefinition['pieces'])
+      : {};
+  const mergedPieces: VariantDefinition['pieces'] = { ...standardPieces, ...rawPieces };
+
+  let width = typeof obj.width === 'number' ? Math.max(4, Math.min(12, Math.round(obj.width))) : 8;
+  let height = typeof obj.height === 'number' ? Math.max(4, Math.min(12, Math.round(obj.height))) : 8;
+  let initialBoard: VariantDefinition['initialBoard'] | null = null;
+
+  if (Array.isArray(obj.initialBoard) && obj.initialBoard.length >= 4 && obj.initialBoard.length <= 12) {
+    const rawBoardRows: unknown[] = obj.initialBoard;
+    height = rawBoardRows.length;
+    const firstRow = rawBoardRows[0];
+    if (Array.isArray(firstRow) && firstRow.length >= 4 && firstRow.length <= 12) {
+      width = firstRow.length;
+    }
+    initialBoard = Array.from({ length: height }, (_, r) => {
+      const srcRow = Array.isArray(rawBoardRows[r]) ? (rawBoardRows[r] as unknown[]) : [];
+      return Array.from({ length: width }, (_, c) => {
+        const cell = srcRow[c] as { defId?: unknown; color?: unknown } | null | undefined;
+        if (!cell || typeof cell !== 'object') return null;
+        const defId = typeof cell.defId === 'string' && mergedPieces[cell.defId] ? cell.defId : null;
+        const color: Color = cell.color === 'b' ? 'b' : 'w';
+        return defId ? { defId, color } : null;
+      });
+    });
+  } else if (typeof obj.fen === 'string') {
+    const fenParsed = parseFenPlacementToBoard(obj.fen);
+    if (fenParsed) {
+      width = fenParsed.width;
+      height = fenParsed.height;
+      initialBoard = fenParsed.board;
+    }
+  }
+
+  if (!initialBoard) return null;
+
+  const rawSpecialTiles = Array.isArray(obj.specialTiles) ? obj.specialTiles : [];
+  const specialTiles: (SpecialTile | null)[][] = Array.from({ length: height }, (_, r) => {
+    const srcRow = Array.isArray(rawSpecialTiles[r]) ? (rawSpecialTiles[r] as unknown[]) : [];
+    return Array.from({ length: width }, (_, c) => {
+      const tile = srcRow[c] as SpecialTile | null | undefined;
+      return tile && typeof tile === 'object' && typeof tile.type === 'string' ? tile : null;
+    });
+  });
+
+  const defaultWStart: [number, number][] = [];
+  const defaultBStart: [number, number][] = [];
+  for (let c = 0; c < width; c++) {
+    defaultWStart.push([height - 1, c]);
+    if (height >= 6) defaultWStart.push([height - 2, c]);
+    defaultBStart.push([0, c]);
+    if (height >= 6) defaultBStart.push([1, c]);
+  }
+
+  const rawStart = (obj.startZones && typeof obj.startZones === 'object'
+    ? obj.startZones
+    : {}) as Partial<VariantDefinition['startZones']>;
+  const rawPromo = (obj.promotionZones && typeof obj.promotionZones === 'object'
+    ? obj.promotionZones
+    : {}) as Partial<VariantDefinition['promotionZones']>;
+
+  const filterCoords = (coords: unknown): [number, number][] => {
+    if (!Array.isArray(coords)) return [];
+    return coords
+      .filter(
+        (pair): pair is [number, number] =>
+          Array.isArray(pair) &&
+          typeof pair[0] === 'number' &&
+          typeof pair[1] === 'number' &&
+          pair[0] >= 0 &&
+          pair[0] < height &&
+          pair[1] >= 0 &&
+          pair[1] < width
+      )
+      .map(([r, c]) => [r, c]);
+  };
+
+  const defaultWPromo = Array.from({ length: width }, (_, c): [number, number] => [0, c]);
+  const defaultBPromo = Array.from({ length: width }, (_, c): [number, number] => [height - 1, c]);
+
+  const rawRules = (obj.rules && typeof obj.rules === 'object'
+    ? obj.rules
+    : {}) as Partial<VariantDefinition['rules']>;
+
+  const normalized: VariantDefinition = {
+    id: `gh_${uuidv4().slice(0, 8)}`,
+    title,
+    description:
+      sanitizeText(
+        typeof obj.description === 'string' ? obj.description : 'Tablero importado desde GitHub.',
+        300
+      ) || 'Tablero importado desde GitHub.',
+    category:
+      obj.category === 'Clásico' ||
+      obj.category === 'Histórico' ||
+      obj.category === 'Táctico' ||
+      obj.category === 'Fantasía' ||
+      obj.category === 'Comunidad'
+        ? obj.category
+        : 'Comunidad',
+    authorName: sanitizeText(typeof obj.authorName === 'string' ? obj.authorName : 'GitHub', 40),
+    authorId: sanitizeText(typeof obj.authorId === 'string' ? obj.authorId : 'github', 64),
+    width,
+    height,
+    pieces: mergedPieces,
+    initialBoard,
+    specialTiles,
+    startZones: {
+      w: Array.isArray(rawStart.w) ? filterCoords(rawStart.w) : defaultWStart,
+      b: Array.isArray(rawStart.b) ? filterCoords(rawStart.b) : defaultBStart,
+    },
+    promotionZones: {
+      w: Array.isArray(rawPromo.w) ? filterCoords(rawPromo.w) : defaultWPromo,
+      b: Array.isArray(rawPromo.b) ? filterCoords(rawPromo.b) : defaultBPromo,
+      promotePool:
+        Array.isArray(rawPromo.promotePool) && rawPromo.promotePool.length > 0
+          ? rawPromo.promotePool.filter((id): id is string => typeof id === 'string' && Boolean(mergedPieces[id]))
+          : ['queen', 'rook', 'bishop', 'knight'].filter((id) => Boolean(mergedPieces[id])),
+    },
+    rules: {
+      victoryMode:
+        rawRules.victoryMode === 'king_of_the_hill' ||
+        rawRules.victoryMode === 'three_check' ||
+        rawRules.victoryMode === 'regicide' ||
+        rawRules.victoryMode === 'elimination'
+          ? rawRules.victoryMode
+          : 'checkmate',
+      allowCastling: typeof rawRules.allowCastling === 'boolean' ? rawRules.allowCastling : true,
+      allowEnPassant: typeof rawRules.allowEnPassant === 'boolean' ? rawRules.allowEnPassant : true,
+      allowDrops: typeof rawRules.allowDrops === 'boolean' ? rawRules.allowDrops : false,
+      maxTurns: typeof rawRules.maxTurns === 'number' ? rawRules.maxTurns : 200,
+      checksToWin: typeof rawRules.checksToWin === 'number' ? rawRules.checksToWin : 3,
+    },
+    isPublic: true,
+    createdAt: Date.now(),
+  };
+
+  return validateVariantPayload(normalized) ? normalized : null;
+}
+
+async function listRepoJsonFiles(repoFullName: string): Promise<{
+  defaultBranch: string;
+  files: GitHubRepoFileEntry[];
+}> {
+  const repoMeta = await fetchGitHubJson<{ default_branch?: string }>(
+    `https://api.github.com/repos/${repoFullName}`
+  );
+  const defaultBranch = repoMeta.default_branch || 'main';
+  const treeData = await fetchGitHubJson<{
+    tree?: Array<{ path?: string; type?: string; size?: number }>;
+  }>(`https://api.github.com/repos/${repoFullName}/git/trees/${encodeURIComponent(defaultBranch)}?recursive=1`);
+
+  const files: GitHubRepoFileEntry[] = (treeData.tree || [])
+    .filter((item) => {
+      if (item.type !== 'blob' || !item.path) return false;
+      const lower = item.path.toLowerCase();
+      if (!lower.endsWith('.json')) return false;
+      if (lower.includes('node_modules/') || lower.includes('.github/')) return false;
+      const base = lower.split('/').pop() || '';
+      if (IGNORED_GITHUB_JSON_NAMES.has(base)) return false;
+      return (item.size || 0) <= 1_000_000;
+    })
+    .sort((a, b) => {
+      const aKronos = (a.path || '').toLowerCase().includes('.kronos.json') ? 0 : 1;
+      const bKronos = (b.path || '').toLowerCase().includes('.kronos.json') ? 0 : 1;
+      return aKronos - bKronos;
+    })
+    .slice(0, 40)
+    .map((item) => {
+      const p = item.path!;
+      const name = p.split('/').pop() || p;
+      return {
+        name,
+        path: p,
+        downloadUrl: `https://raw.githubusercontent.com/${repoFullName}/${defaultBranch}/${p}`,
+        htmlUrl: `https://github.com/${repoFullName}/blob/${defaultBranch}/${p}`,
+        size: item.size || 0,
+      };
+    });
+
+  return { defaultBranch, files };
 }
 
 function broadcastRoom(room: ServerRoom, payload: unknown) {
@@ -517,6 +837,299 @@ async function startServer() {
     saveStore(store);
     storeDirty = true;
     res.json({ friends: player.friends, players: getPublicPlayersList() });
+  });
+
+  // GitHub Online Boards Catalog, Live Repo Search & Importer
+  app.get('/api/github-boards', (_req, res) => {
+    res.json({ boards: store.githubBoards });
+  });
+
+  app.get('/api/github-boards/search', async (req, res) => {
+    try {
+      const qRaw = sanitizeText(req.query.q, 80);
+      const query = qRaw || 'chess variant kronos json';
+      const data = await fetchGitHubJson<{
+        items?: Array<{
+          full_name: string;
+          description: string | null;
+          html_url: string;
+          default_branch: string;
+          stargazers_count: number;
+          updated_at: string;
+        }>;
+      }>(
+        `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&sort=stars&order=desc&per_page=14`
+      );
+      const repos: GitHubRepoSearchResult[] = (data.items || []).map((item) => ({
+        fullName: item.full_name,
+        description: item.description || 'Repositorio de GitHub',
+        htmlUrl: item.html_url,
+        defaultBranch: item.default_branch || 'main',
+        stars: item.stargazers_count || 0,
+        updatedAt: item.updated_at || '',
+      }));
+      res.json({ repos });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error consultando GitHub.';
+      res.status(502).json({ error: `No se pudo buscar en GitHub: ${message}` });
+    }
+  });
+
+  app.get('/api/github-boards/files', async (req, res) => {
+    const repo = sanitizeText(req.query.repo, 120);
+    if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
+      res.status(400).json({ error: 'Formato de repositorio inválido (usa usuario/repositorio).' });
+      return;
+    }
+    try {
+      const result = await listRepoJsonFiles(repo);
+      res.json({ repoFullName: repo, ...result });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error listando archivos.';
+      res.status(502).json({ error: `No se pudieron listar archivos del repo: ${message}` });
+    }
+  });
+
+  app.post('/api/github-boards/import', async (req, res) => {
+    const rawSource = sanitizeText(req.body?.source, 400);
+    const downloadedById = sanitizeText(req.body?.accountId, 64) || 'guest';
+    const downloadedByName = sanitizeText(req.body?.accountName, 60) || 'Jugador';
+
+    if (!rawSource) {
+      res.status(400).json({ error: 'Ingresa una URL de GitHub, Gist o usuario/repositorio.' });
+      return;
+    }
+
+    try {
+      let targetRawUrl = '';
+      let repoFullName = '';
+      let filePath = '';
+      let htmlUrl = '';
+
+      const shortRepoMatch = rawSource.match(/^([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)$/);
+      if (shortRepoMatch) {
+        repoFullName = shortRepoMatch[1];
+        const { files } = await listRepoJsonFiles(repoFullName);
+        if (files.length === 0) {
+          res.status(404).json({
+            error: `El repositorio ${repoFullName} no contiene archivos .json de tableros.`,
+          });
+          return;
+        }
+        let chosen: { file: GitHubRepoFileEntry; variant: VariantDefinition } | null = null;
+        for (const f of files.slice(0, 6)) {
+          try {
+            const candidateRaw = await fetchGitHubJson<unknown>(f.downloadUrl);
+            const normalized = normalizeGitHubVariantPayload(
+              candidateRaw,
+              f.name.replace(/\.kronos\.json$|\.json$/i, '')
+            );
+            if (normalized) {
+              chosen = { file: f, variant: normalized };
+              break;
+            }
+          } catch {
+            // Try next JSON candidate
+          }
+        }
+        if (!chosen) {
+          res.status(422).json({
+            error: `Se encontraron archivos JSON en ${repoFullName}, pero ninguno tiene formato válido de tablero (.kronos.json o FEN/initialBoard).`,
+          });
+          return;
+        }
+        const entry: GitHubBoardEntry = {
+          id: `ghb_${uuidv4().slice(0, 8)}`,
+          variant: chosen.variant,
+          repoFullName,
+          filePath: chosen.file.path,
+          sourceUrl: chosen.file.downloadUrl,
+          htmlUrl: chosen.file.htmlUrl,
+          downloadedById,
+          downloadedByName,
+          downloadedAt: Date.now(),
+          accountSavesCount: 0,
+        };
+        const idx = store.githubBoards.findIndex((b) => b.sourceUrl === entry.sourceUrl);
+        if (idx >= 0) {
+          entry.accountSavesCount = store.githubBoards[idx].accountSavesCount;
+          store.githubBoards[idx] = entry;
+        } else {
+          store.githubBoards.unshift(entry);
+        }
+        if (store.githubBoards.length > 120) {
+          store.githubBoards = store.githubBoards.slice(0, 120);
+        }
+        saveStore(store);
+        storeDirty = true;
+        res.json({ entry, boards: store.githubBoards });
+        return;
+      }
+
+      const parsedUrl = assertSafeGitHubUrl(rawSource);
+      const host = parsedUrl.hostname.toLowerCase();
+      const parts = parsedUrl.pathname.split('/').filter(Boolean);
+
+      if (host === 'github.com') {
+        if (parts.length >= 2 && parts[2] === 'blob' && parts.length >= 5) {
+          const owner = parts[0];
+          const repo = parts[1];
+          const branch = parts[3];
+          const restPath = parts.slice(4).join('/');
+          repoFullName = `${owner}/${repo}`;
+          filePath = restPath;
+          targetRawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${restPath}`;
+          htmlUrl = parsedUrl.toString();
+        } else if (parts.length === 2) {
+          // Plain GitHub repo URL https://github.com/owner/repo
+          repoFullName = `${parts[0]}/${parts[1].replace(/\.git$/, '')}`;
+          const { files } = await listRepoJsonFiles(repoFullName);
+          if (files.length === 0) {
+            res.status(404).json({
+              error: `El repositorio ${repoFullName} no contiene archivos .json de tableros.`,
+            });
+            return;
+          }
+          let chosen: { file: GitHubRepoFileEntry; variant: VariantDefinition } | null = null;
+          for (const f of files.slice(0, 6)) {
+            try {
+              const candidateRaw = await fetchGitHubJson<unknown>(f.downloadUrl);
+              const normalized = normalizeGitHubVariantPayload(
+                candidateRaw,
+                f.name.replace(/\.kronos\.json$|\.json$/i, '')
+              );
+              if (normalized) {
+                chosen = { file: f, variant: normalized };
+                break;
+              }
+            } catch {
+              // continue
+            }
+          }
+          if (!chosen) {
+            res.status(422).json({
+              error: `Ningún archivo JSON de ${repoFullName} tiene formato compatible de tablero.`,
+            });
+            return;
+          }
+          const entry: GitHubBoardEntry = {
+            id: `ghb_${uuidv4().slice(0, 8)}`,
+            variant: chosen.variant,
+            repoFullName,
+            filePath: chosen.file.path,
+            sourceUrl: chosen.file.downloadUrl,
+            htmlUrl: chosen.file.htmlUrl,
+            downloadedById,
+            downloadedByName,
+            downloadedAt: Date.now(),
+            accountSavesCount: 0,
+          };
+          const idx = store.githubBoards.findIndex((b) => b.sourceUrl === entry.sourceUrl);
+          if (idx >= 0) {
+            entry.accountSavesCount = store.githubBoards[idx].accountSavesCount;
+            store.githubBoards[idx] = entry;
+          } else {
+            store.githubBoards.unshift(entry);
+          }
+          saveStore(store);
+          storeDirty = true;
+          res.json({ entry, boards: store.githubBoards });
+          return;
+        } else {
+          res.status(400).json({
+            error: 'Usa un enlace a un archivo .json de GitHub (blob), raw.githubusercontent.com, Gist o usuario/repositorio.',
+          });
+          return;
+        }
+      } else if (host === 'raw.githubusercontent.com') {
+        if (parts.length < 4) {
+          res.status(400).json({ error: 'URL de raw.githubusercontent.com incompleta.' });
+          return;
+        }
+        repoFullName = `${parts[0]}/${parts[1]}`;
+        filePath = parts.slice(3).join('/');
+        targetRawUrl = parsedUrl.toString();
+        htmlUrl = `https://github.com/${parts[0]}/${parts[1]}/blob/${parts[2]}/${filePath}`;
+      } else if (host === 'gist.github.com') {
+        const gistId = parts[parts.length - 1];
+        if (!gistId || !/^[a-fA-F0-9]+$/.test(gistId)) {
+          res.status(400).json({ error: 'URL de Gist inválida.' });
+          return;
+        }
+        const gistData = await fetchGitHubJson<{
+          owner?: { login?: string };
+          html_url?: string;
+          files?: Record<string, { filename?: string; raw_url?: string; content?: string }>;
+        }>(`https://api.github.com/gists/${gistId}`);
+        const filesList = Object.values(gistData.files || {});
+        const jsonFile = filesList.find((f) => f.filename?.toLowerCase().endsWith('.json')) || filesList[0];
+        if (!jsonFile || !jsonFile.raw_url) {
+          res.status(404).json({ error: 'No se encontró archivo JSON en ese Gist.' });
+          return;
+        }
+        repoFullName = `${gistData.owner?.login || 'gist'}/${gistId.slice(0, 8)}`;
+        filePath = jsonFile.filename || 'gist.json';
+        targetRawUrl = jsonFile.raw_url;
+        htmlUrl = gistData.html_url || parsedUrl.toString();
+      } else {
+        repoFullName = `gist/${parts[0] || 'github'}`;
+        filePath = parts[parts.length - 1] || 'tablero.json';
+        targetRawUrl = parsedUrl.toString();
+        htmlUrl = parsedUrl.toString();
+      }
+
+      const payload = await fetchGitHubJson<unknown>(targetRawUrl);
+      const fallbackTitle = (filePath.split('/').pop() || 'Tablero GitHub').replace(/\.kronos\.json$|\.json$/i, '');
+      const variant = normalizeGitHubVariantPayload(payload, fallbackTitle);
+      if (!variant) {
+        res.status(422).json({
+          error: 'El archivo descargado no contiene un tablero válido (requiere .kronos.json o initialBoard/fen válido entre 4×4 y 12×12).',
+        });
+        return;
+      }
+
+      const entry: GitHubBoardEntry = {
+        id: `ghb_${uuidv4().slice(0, 8)}`,
+        variant,
+        repoFullName,
+        filePath,
+        sourceUrl: targetRawUrl,
+        htmlUrl,
+        downloadedById,
+        downloadedByName,
+        downloadedAt: Date.now(),
+        accountSavesCount: 0,
+      };
+      const existingIdx = store.githubBoards.findIndex((b) => b.sourceUrl === entry.sourceUrl);
+      if (existingIdx >= 0) {
+        entry.accountSavesCount = store.githubBoards[existingIdx].accountSavesCount;
+        store.githubBoards[existingIdx] = entry;
+      } else {
+        store.githubBoards.unshift(entry);
+      }
+      if (store.githubBoards.length > 120) {
+        store.githubBoards = store.githubBoards.slice(0, 120);
+      }
+      saveStore(store);
+      storeDirty = true;
+      res.json({ entry, boards: store.githubBoards });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error descargando desde GitHub.';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.post('/api/github-boards/:boardId/collect', (req, res) => {
+    const boardId = sanitizeText(req.params.boardId, 64);
+    const entry = store.githubBoards.find((b) => b.id === boardId);
+    if (!entry) {
+      res.status(404).json({ error: 'Tablero de GitHub no encontrado.' });
+      return;
+    }
+    entry.accountSavesCount = (entry.accountSavesCount || 0) + 1;
+    saveStore(store);
+    storeDirty = true;
+    res.json({ entry });
   });
 
   const server = http.createServer(app);

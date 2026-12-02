@@ -4,32 +4,38 @@ import {
   CheckCircle2,
   Code2,
   Copy,
+  Dices,
   Download,
+  Gauge,
   Layers,
   Plus,
   RefreshCw,
   Save,
+  Search,
   Sparkles,
-  Trash2,
   Upload,
 } from 'lucide-react';
-import { compileBlocksToJs, evaluatePieceJs, validateJsSyntax } from '../engine/jsSandbox';
-import { ABILITY_CATALOG, MOVEMENT_PRESETS } from '../engine/presets';
+import { estimateDynamicPieceValue } from '../engine/ai';
+import { compileBlocksToJs, evaluatePieceJs, SANDBOX_CODE_VARIABLES, validateJsSyntax } from '../engine/jsSandbox';
+import {
+  ABILITY_CATALOG,
+  AFTER_CAPTURE_CATALOG,
+  MOVEMENT_PRESETS,
+  SPECIAL_ABILITY_BLOCK_CATALOG,
+} from '../engine/presets';
 import { createInitialGameState, getLegalMovesForPiece } from '../engine/rules';
 import type {
   AbilityId,
-  BlockCondition,
-  BlockKind,
-  DirectionGroup,
   MovementBlock,
   PieceDefinition,
   PieceGlyph,
   SpecialTileType,
   VariantDefinition,
 } from '../engine/types';
-import { type BoardThemeId, type PieceStyleId, SPECIAL_TILE_META } from '../utils/themes';
+import { type BoardThemeId, type PieceStyleId } from '../utils/themes';
 import { ChessBoard } from './ChessBoard';
 import { ChessPieceSvg } from './ChessPieceSvg';
+import { ScratchBlockWorkspace } from './ScratchBlockWorkspace';
 import { StudioTooltip } from './StudioTooltip';
 
 interface Props {
@@ -90,7 +96,10 @@ export const PieceStudioView: React.FC<Props> = ({
     JSON.parse(JSON.stringify(variant.pieces[pieceKeys[0] || 'queen']))
   );
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [pieceFilter, setPieceFilter] = useState('');
+  const [presetFilter, setPresetFilter] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const jsTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     const keys = Object.keys(variant.pieces);
@@ -244,29 +253,98 @@ export const PieceStudioView: React.FC<Props> = ({
     setDraftPiece(draftPiece.useCustomJs ? updated : syncFromBlocks(updated));
   };
 
-  const handleAddEmptyBlock = () => {
-    const blk: MovementBlock = {
-      id: `blk_${Date.now()}`,
-      kind: 'slide',
-      directions: 'orthogonal',
-      maxRange: 3,
-      condition: 'always',
-      label: 'Bloque Personalizado',
+  const handleChangeBlocks = (nextBlocks: MovementBlock[]) => {
+    setDraftPiece(syncFromBlocks({ ...draftPiece, blocks: nextBlocks }));
+  };
+
+  const handleInsertJsSnippet = (snippet: string) => {
+    setActiveTab('code');
+    const cur = draftPiece.jsCode;
+    const el = jsTextareaRef.current;
+    let updatedCode = cur;
+    if (el && typeof el.selectionStart === 'number') {
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      updatedCode = cur.slice(0, start) + snippet + cur.slice(end);
+    } else {
+      const insertAt = cur.lastIndexOf('}');
+      updatedCode =
+        insertAt > 0
+          ? `${cur.slice(0, insertAt)}  // Variable: ${snippet}\n${cur.slice(insertAt)}`
+          : `${cur}\n${snippet}`;
+    }
+    setDraftPiece({ ...draftPiece, jsCode: updatedCode, useCustomJs: true });
+  };
+
+  const generateRandomPiece = () => {
+    const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
+    const m1 = pick(MOVEMENT_PRESETS.filter((p) => p.block.kind !== 'after_capture' && p.block.kind !== 'special_ability'));
+    const m2 = pick(MOVEMENT_PRESETS.filter((p) => p.id !== m1.id && p.block.kind !== 'after_capture' && p.block.kind !== 'special_ability'));
+    const ac = pick(AFTER_CAPTURE_CATALOG);
+    const sp = pick(SPECIAL_ABILITY_BLOCK_CATALOG);
+    const glyph = pick(GLYPHS.filter((g) => g.id !== 'king' && g.id !== 'pawn'));
+    const randCode = String.fromCharCode(65 + Math.floor(Math.random() * 26));
+    const blocks: MovementBlock[] = [
+      { ...m1.block, id: `rnd_${Date.now()}_1`, enabled: true },
+      { ...m2.block, id: `rnd_${Date.now()}_2`, enabled: true },
+      {
+        id: `rnd_${Date.now()}_3`,
+        kind: 'after_capture',
+        directions: 'omnidirectional',
+        maxRange: 1,
+        condition: 'always',
+        afterCaptureEffect: ac.id,
+        effectRadius: 1,
+        effectDuration: 2,
+        effectTarget: 'non_royal',
+        effectSpawnDefId: 'pawn',
+        effectTileType: 'trap',
+        valueLimit: 350,
+        label: `Al comer: ${ac.name}`,
+        enabled: true,
+      },
+      {
+        id: `rnd_${Date.now()}_4`,
+        kind: 'special_ability',
+        directions: 'orthogonal',
+        maxRange: 3,
+        condition: 'always',
+        specialAbilityEffect: sp.id,
+        effectDuration: 1,
+        effectSpawnDefId: 'pawn',
+        label: `Habilidad: ${sp.name}`,
+        enabled: true,
+      },
+    ];
+    const newId = `rnd_${Date.now().toString(36).slice(-5)}`;
+    const nextDef: PieceDefinition = {
+      id: newId,
+      name: `${glyph.label} Místico`,
+      code: randCode,
+      glyph: glyph.id,
+      isRoyal: false,
+      baseValue: Math.min(1200, Math.round((m1.suggestedValue + m2.suggestedValue) * 0.65 + ac.powerBonus * 0.5)),
+      description: `Pieza generada procedimentalmente: ${m1.name} + ${ac.name} + ${sp.name}.`,
+      presetIds: [m1.id, m2.id],
+      blocks,
+      abilities: [],
+      jsCode: '',
+      useCustomJs: false,
+      canPromoteTo: true,
     };
-    setDraftPiece(syncFromBlocks({ ...draftPiece, blocks: [...draftPiece.blocks, blk] }));
-  };
-
-  const handleUpdateBlock = (idx: number, patch: Partial<MovementBlock>) => {
-    const nextBlocks = draftPiece.blocks.map((b, i) => (i === idx ? { ...b, ...patch } : b));
-    setDraftPiece(syncFromBlocks({ ...draftPiece, blocks: nextBlocks }));
-  };
-
-  const handleRemoveBlock = (idx: number) => {
-    const nextBlocks = draftPiece.blocks.filter((_, i) => i !== idx);
-    setDraftPiece(syncFromBlocks({ ...draftPiece, blocks: nextBlocks }));
+    nextDef.jsCode = compileBlocksToJs(nextDef);
+    onUpdateVariant({ ...variant, pieces: { ...variant.pieces, [newId]: nextDef } });
+    setSelectedPieceId(newId);
+    setDraftPiece(nextDef);
+    setSavedNotice('Pieza aleatoria balanceada creada.');
+    window.setTimeout(() => setSavedNotice(null), 2400);
   };
 
   const jsValidation = useMemo(() => validateJsSyntax(draftPiece.jsCode), [draftPiece.jsCode]);
+  const estimatedPower = useMemo(
+    () => estimateDynamicPieceValue(draftPiece, variant),
+    [draftPiece, variant]
+  );
 
   // Build simulated 7x7 GameState for live piece testing
   const { testState, legalMoves, sandboxError } = useMemo(() => {
@@ -312,6 +390,23 @@ export const PieceStudioView: React.FC<Props> = ({
         color: 'w',
         hasMoved: false,
         turnNumber: 1,
+        enemyCount: dummyEnemies.length,
+        allyCount: dummyAllies.length + 1,
+        capturedCount: 0,
+        materialDiff: (dummyAllies.length - dummyEnemies.length) * 100,
+        onBackRank: piecePos[0] === 0,
+        onCenter: Math.abs(piecePos[0] - 3) <= 1 && Math.abs(piecePos[1] - 3) <= 1,
+        onEdge: piecePos[0] === 0 || piecePos[1] === 0 || piecePos[0] === 6 || piecePos[1] === 6,
+        tileType: testTiles[`${piecePos[0]},${piecePos[1]}`] || 'normal',
+        royalRow: -1,
+        royalCol: -1,
+        distance: (r1, c1, r2, c2) => Math.max(Math.abs(r1 - r2), Math.abs(c1 - c2)),
+        hasShield: (r, c) => Boolean(st.board[r]?.[c]?.shield),
+        isFrozen: (r, c) => Boolean(st.board[r]?.[c]?.frozenTurns),
+        pieceValue: (r, c) => {
+          const p = st.board[r]?.[c];
+          return p ? simVariant.pieces[p.defId]?.baseValue || 100 : 0;
+        },
         inBounds: (r, c) => r >= 0 && r < 7 && c >= 0 && c < 7,
         isEmpty: (r, c) => st.board[r]?.[c] === null && testTiles[`${r},${c}`] !== 'void',
         isEnemy: (r, c) => st.board[r]?.[c]?.color === 'b',
@@ -481,25 +576,56 @@ export const PieceStudioView: React.FC<Props> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Roster & Identity */}
         <div className="lg:col-span-3 space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-[var(--text-muted)]">Piezas de la Variante</h3>
-            <StudioTooltip
-              title="Crear Pieza Nueva"
-              description="Genera una pieza personalizada en blanco desde cero para definir su icono, código algebraico, movimientos y habilidades."
-            >
-              <button
-                type="button"
-                onClick={createNewPiece}
-                className="flex items-center gap-1 rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-90 px-2 py-1 text-xs font-medium transition-colors"
+          <div className="flex items-center justify-between gap-1.5">
+            <h3 className="text-xs font-semibold text-[var(--text-muted)]">Piezas ({pieceKeys.length})</h3>
+            <div className="flex items-center gap-1">
+              <StudioTooltip
+                title="Generar Pieza Aleatoria Balanceada"
+                description="Crea automáticamente una nueva pieza combinando movimientos híbridos, efecto Después de Comer y Habilidad Especial."
               >
-                <Plus className="w-3.5 h-3.5" />
-                Nueva
-              </button>
-            </StudioTooltip>
+                <button
+                  type="button"
+                  onClick={generateRandomPiece}
+                  className="flex items-center gap-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--accent-soft)] px-2 py-1 text-xs font-medium transition-colors"
+                >
+                  <Dices className="w-3.5 h-3.5" />
+                  Azar
+                </button>
+              </StudioTooltip>
+              <StudioTooltip
+                title="Crear Pieza Nueva"
+                description="Genera una pieza personalizada en blanco desde cero para definir su icono, código algebraico, movimientos y habilidades."
+              >
+                <button
+                  type="button"
+                  onClick={createNewPiece}
+                  className="flex items-center gap-1 rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-90 px-2 py-1 text-xs font-medium transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Nueva
+                </button>
+              </StudioTooltip>
+            </div>
           </div>
 
-          <div className="max-h-56 overflow-y-auto space-y-1 pr-1">
-            {Object.values(variant.pieces).map((p) => (
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={pieceFilter}
+              onChange={(e) => setPieceFilter(e.target.value)}
+              placeholder="Buscar pieza..."
+              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pl-7 pr-2.5 py-1 text-xs"
+            />
+          </div>
+
+          <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
+            {Object.values(variant.pieces)
+              .filter((p) => {
+                const q = pieceFilter.trim().toLowerCase();
+                return !q || p.name.toLowerCase().includes(q) || p.code.toLowerCase().includes(q);
+              })
+              .map((p) => (
               <StudioTooltip
                 key={p.id}
                 title={`Editar ${p.name} (${p.code})`}
@@ -603,6 +729,26 @@ export const PieceStudioView: React.FC<Props> = ({
                 onChange={(e) => setDraftPiece({ ...draftPiece, baseValue: Number(e.target.value) })}
                 className="w-full accent-[var(--accent-primary)]"
               />
+              {!draftPiece.isRoyal && (
+                <div className="mt-1.5 flex items-center justify-between rounded-md bg-[var(--bg-canvas)] px-2 py-1 text-[11px]">
+                  <span className="flex items-center gap-1 text-[var(--text-muted)]">
+                    <Gauge className="w-3 h-3 text-[var(--accent-text)]" />
+                    Poder est.: <strong className="font-mono-tabular text-[var(--text-primary)]">{estimatedPower} cp</strong>
+                  </span>
+                  <StudioTooltip
+                    title="Auto-ajustar Valor IA"
+                    description="Calcula el valor equilibrado según la movilidad, alcances y bloques Scratch activos de esta pieza."
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setDraftPiece({ ...draftPiece, baseValue: Math.max(50, Math.min(1500, estimatedPower)) })}
+                      className="text-[10px] font-semibold text-[var(--accent-text)] hover:underline"
+                    >
+                      Aplicar
+                    </button>
+                  </StudioTooltip>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col gap-1.5 text-xs">
@@ -648,8 +794,8 @@ export const PieceStudioView: React.FC<Props> = ({
                 </button>
               </StudioTooltip>
               <StudioTooltip
-                title="Pestaña Bloques"
-                description="Construye reglas detalladas paso a paso eligiendo tipo de acción, direcciones, alcance máximo y condiciones."
+                title="Pestaña Bloques Scratch"
+                description="Construye reglas con bloques encajables estilo Scratch incluyendo Movimiento, Avanzados, Después de Comer (16 opciones) y Habilidades Especiales (16 opciones)."
               >
                 <button
                   type="button"
@@ -659,7 +805,7 @@ export const PieceStudioView: React.FC<Props> = ({
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  Bloques
+                  Bloques Scratch
                 </button>
               </StudioTooltip>
               <StudioTooltip
@@ -697,19 +843,32 @@ export const PieceStudioView: React.FC<Props> = ({
           </div>
 
           {activeTab === 'presets' && (
-            <div className="space-y-4 max-h-[540px] overflow-y-auto pr-1">
+            <div className="space-y-4 max-h-[560px] overflow-y-auto pr-1">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={presetFilter}
+                  onChange={(e) => setPresetFilter(e.target.value)}
+                  placeholder="Filtrar presets o habilidades..."
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pl-7 pr-3 py-1.5 text-xs"
+                />
+              </div>
               <div>
                 <h4 className="text-xs font-semibold text-[var(--text-muted)] mb-2">
-                  Módulos de Movimiento Combinables ({MOVEMENT_PRESETS.length})
+                  Módulos de Movimiento y Efectos Combinables ({MOVEMENT_PRESETS.length})
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {MOVEMENT_PRESETS.map((preset) => {
+                  {MOVEMENT_PRESETS.filter((preset) => {
+                    const q = presetFilter.trim().toLowerCase();
+                    return !q || preset.name.toLowerCase().includes(q) || preset.description.toLowerCase().includes(q);
+                  }).map((preset) => {
                     const active = draftPiece.presetIds.includes(preset.id);
                     return (
                       <StudioTooltip
                         key={preset.id}
                         title={preset.name}
-                        description={`${preset.description} · Haz clic para ${active ? 'quitar' : 'añadir'} este módulo a los bloques de la pieza.`}
+                        description={`${preset.description} · Haz clic para ${active ? 'quitar' : 'añadir'} este módulo a los bloques Scratch de la pieza.`}
                         className="block w-full"
                       >
                         <button
@@ -737,10 +896,13 @@ export const PieceStudioView: React.FC<Props> = ({
 
               <div className="border-t border-[var(--border-subtle)] pt-3">
                 <h4 className="text-xs font-semibold text-[var(--text-muted)] mb-2">
-                  Habilidades Tácticas Especiales
+                  Habilidades Tácticas Clásicas
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {ABILITY_CATALOG.map((ab) => {
+                  {ABILITY_CATALOG.filter((ab) => {
+                    const q = presetFilter.trim().toLowerCase();
+                    return !q || ab.name.toLowerCase().includes(q) || ab.description.toLowerCase().includes(q);
+                  }).map((ab) => {
                     const active = draftPiece.abilities.includes(ab.id);
                     return (
                       <StudioTooltip
@@ -775,161 +937,12 @@ export const PieceStudioView: React.FC<Props> = ({
           )}
 
           {activeTab === 'blocks' && (
-            <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
-              <div className="flex items-center justify-between">
-                <span className="text-xs text-[var(--text-muted)]">
-                  Cada bloque genera reglas ejecutables y actualiza el código JS automáticamente.
-                </span>
-                <StudioTooltip
-                  title="Añadir Bloque Lógico"
-                  description="Inserta un nuevo bloque de movimiento configurable (deslizamiento, salto, disparo o intercambio) que se suma a los anteriores."
-                >
-                  <button
-                    type="button"
-                    onClick={handleAddEmptyBlock}
-                    className="flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-90 px-2.5 py-1 text-xs font-medium whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Añadir Bloque
-                  </button>
-                </StudioTooltip>
-              </div>
-
-              {draftPiece.blocks.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-[var(--border-subtle)] p-6 text-center text-xs text-[var(--text-muted)]">
-                  Sin bloques definidos. Añade un bloque o selecciona un preset.
-                </div>
-              ) : (
-                draftPiece.blocks.map((blk, idx) => (
-                  <div
-                    key={blk.id}
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 space-y-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-[var(--accent-text)]">
-                        Bloque {idx + 1} · {blk.label || blk.kind}
-                      </span>
-                      <StudioTooltip
-                        title="Eliminar Bloque"
-                        description="Quita este bloque de movimiento de la pieza y recompila el código JavaScript sincronizado."
-                      >
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveBlock(idx)}
-                          className="text-[var(--text-muted)] hover:text-rose-400 p-1"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </StudioTooltip>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">Tipo de Acción</label>
-                        <select
-                          value={blk.kind}
-                          onChange={(e) => handleUpdateBlock(idx, { kind: e.target.value as BlockKind })}
-                          className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs"
-                        >
-                          <option value="slide">Deslizar (Slide)</option>
-                          <option value="leap">Saltar (Leap)</option>
-                          <option value="step">Paso corto (Step)</option>
-                          <option value="nightrider">Jinete Nocturno</option>
-                          <option value="cannon_hop">Cañón (Salto 1 pieza)</option>
-                          <option value="grasshopper">Saltamontes</option>
-                          <option value="pawn_march">Marcha de Peón</option>
-                          <option value="berolina">Peón Berolina</option>
-                          <option value="ranged_strike">Disparo a Distancia</option>
-                          <option value="swap_ally">Intercambio con Aliado</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">Direcciones</label>
-                        <select
-                          value={blk.directions}
-                          onChange={(e) => handleUpdateBlock(idx, { directions: e.target.value as DirectionGroup })}
-                          className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs"
-                        >
-                          <option value="orthogonal">Ortogonal (Torre)</option>
-                          <option value="diagonal">Diagonal (Alfil)</option>
-                          <option value="omnidirectional">8 Direcciones (Dama/Rey)</option>
-                          <option value="forward">Hacia adelante</option>
-                          <option value="backward">Hacia atrás</option>
-                          <option value="sideways">Lateral</option>
-                          <option value="forward_diagonal">Diagonal frontal</option>
-                          <option value="knight_l">Salto Caballo (2,1)</option>
-                          <option value="camel_31">Salto Camello (3,1)</option>
-                          <option value="zebra_32">Salto Cebra (3,2)</option>
-                          <option value="giraffe_41">Salto Jirafa (4,1)</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">
-                          Alcance (0 = ilimitado)
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={12}
-                          value={blk.maxRange}
-                          onChange={(e) => handleUpdateBlock(idx, { maxRange: Math.max(0, Math.min(12, Number(e.target.value))) })}
-                          className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs font-mono-tabular"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">Condición</label>
-                        <select
-                          value={blk.condition}
-                          onChange={(e) => handleUpdateBlock(idx, { condition: e.target.value as BlockCondition })}
-                          className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs"
-                        >
-                          <option value="always">Siempre</option>
-                          <option value="empty_only">Solo casilla vacía</option>
-                          <option value="capture_only">Solo para capturar</option>
-                          <option value="first_move_only">Solo primer movimiento</option>
-                          <option value="on_special_tile">Desde casilla especial</option>
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-                ))
-              )}
-
-              {/* Active abilities quick checkboxes */}
-              <div className="border-t border-[var(--border-subtle)] pt-3">
-                <h4 className="text-xs font-semibold text-[var(--text-muted)] mb-2">
-                  Habilidades Activas ({draftPiece.abilities.length})
-                </h4>
-                <div className="flex flex-wrap gap-1.5">
-                  {ABILITY_CATALOG.map((ab) => {
-                    const active = draftPiece.abilities.includes(ab.id);
-                    return (
-                      <StudioTooltip
-                        key={ab.id}
-                        title={ab.name}
-                        description={ab.description}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => handleToggleAbility(ab.id)}
-                          className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
-                            active
-                              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)]'
-                          }`}
-                        >
-                          {ab.name}
-                        </button>
-                      </StudioTooltip>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
+            <ScratchBlockWorkspace
+              piece={draftPiece}
+              allPieces={variant.pieces}
+              onChangeBlocks={handleChangeBlocks}
+              onInsertJsSnippet={handleInsertJsSnippet}
+            />
           )}
 
           {activeTab === 'code' && (
@@ -951,7 +964,27 @@ export const PieceStudioView: React.FC<Props> = ({
                 )}
               </div>
 
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 space-y-1.5">
+                <div className="text-[10px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+                  Variables y Funciones Rápidas (clic para insertar)
+                </div>
+                <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                  {SANDBOX_CODE_VARIABLES.map((v) => (
+                    <StudioTooltip key={v.name} title={v.name} description={v.description}>
+                      <button
+                        type="button"
+                        onClick={() => handleInsertJsSnippet(v.snippet)}
+                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent-primary)] px-2 py-0.5 text-[10px] font-mono-tabular text-[var(--accent-text)] transition-colors"
+                      >
+                        {v.name}
+                      </button>
+                    </StudioTooltip>
+                  ))}
+                </div>
+              </div>
+
               <textarea
+                ref={jsTextareaRef}
                 value={draftPiece.jsCode}
                 onChange={(e) =>
                   setDraftPiece({
@@ -961,7 +994,7 @@ export const PieceStudioView: React.FC<Props> = ({
                   })
                 }
                 spellCheck={false}
-                rows={16}
+                rows={14}
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[#0D1014] text-stone-100 p-3 font-mono-tabular text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]"
               />
 
@@ -972,9 +1005,9 @@ export const PieceStudioView: React.FC<Props> = ({
               )}
 
               <div className="rounded-lg bg-[var(--bg-canvas)] p-2.5 text-[11px] text-[var(--text-muted)] space-y-1">
-                <div className="font-semibold text-[var(--text-primary)]">Referencia rápida del contexto (ctx):</div>
+                <div className="font-semibold text-[var(--text-primary)]">API rápida del contexto (ctx):</div>
                 <div className="font-mono-tabular">
-                  ctx.addSlide(dr, dc, maxDist) · ctx.addLeap(dr, dc) · ctx.addStep(dr, dc) · ctx.addHop(dr, dc) · ctx.addRanged(dr, dc, max) · ctx.isEmpty(r, c) · ctx.isEnemy(r, c) · ctx.tileAt(r, c)
+                  ctx.addSlide · ctx.addLeap · ctx.addStep · ctx.addHop · ctx.addGrasshopper · ctx.addNightrider · ctx.addRanged · ctx.addSwap · ctx.addTrample
                 </div>
               </div>
             </div>

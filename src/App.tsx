@@ -23,13 +23,19 @@ import {
 import { AccountGate } from './components/AccountGate';
 import { BoardEditorView } from './components/BoardEditorView';
 import { ChessPieceSvg } from './components/ChessPieceSvg';
+import { GitHubBoardsView } from './components/GitHubBoardsView';
 import { MultiplayerView } from './components/MultiplayerView';
 import { PieceStudioView } from './components/PieceStudioView';
 import { PlayArenaView } from './components/PlayArenaView';
 import { PlayersFriendsView } from './components/PlayersFriendsView';
 import { StudioTooltip } from './components/StudioTooltip';
 import { buildPresetVariants } from './engine/presets';
-import type { PlayerAccount, PublicPlayerInfo, VariantDefinition } from './engine/types';
+import type {
+  GitHubBoardEntry,
+  PlayerAccount,
+  PublicPlayerInfo,
+  VariantDefinition,
+} from './engine/types';
 import {
   BACKUP_INTERVAL_HOURS,
   BACKUP_INTERVAL_MS,
@@ -51,7 +57,7 @@ import {
   SPECIAL_SKINS,
 } from './utils/themes';
 
-type AppPage = 'home' | 'play' | 'studio' | 'multiplayer' | 'players';
+type AppPage = 'home' | 'play' | 'studio' | 'multiplayer' | 'github' | 'players';
 type StudioTab = 'pieces' | 'board';
 
 const PRESET_VARIANTS = buildPresetVariants();
@@ -180,7 +186,7 @@ export default function App() {
     localStorage.setItem('kronos_backup_dirty', JSON.stringify(backupDirty));
   }, [backupDirty]);
 
-  // Keep server synced on boot when returning with a saved browser account
+  // Keep server synced & hydrate saved account variants on boot when returning with a saved browser account
   useEffect(() => {
     if (!account) return;
     fetch('/api/accounts/login', {
@@ -203,6 +209,23 @@ export default function App() {
           setAccount((prev) =>
             prev ? { ...prev, friends: data.account.friends } : prev
           );
+        }
+      })
+      .catch(() => {});
+
+    fetch(`/api/profiles/${encodeURIComponent(account.accountId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const serverSaved = data?.profile?.savedVariants;
+        if (Array.isArray(serverSaved) && serverSaved.length > 0) {
+          setPersonalVariants((prev) => {
+            const map = new Map<string, VariantDefinition>();
+            for (const v of prev) map.set(v.id, v);
+            for (const sv of serverSaved) {
+              if (!map.has(sv.id)) map.set(sv.id, sv);
+            }
+            return Array.from(map.values());
+          });
         }
       })
       .catch(() => {});
@@ -519,6 +542,37 @@ export default function App() {
     }
   };
 
+  const handleCollectGitHubBoard = async (entry: GitHubBoardEntry) => {
+    const stableId = `gh_acc_${entry.id}`;
+    const cloned: VariantDefinition = {
+      ...JSON.parse(JSON.stringify(entry.variant)),
+      id: stableId,
+      authorName: entry.repoFullName,
+      authorId: playerId,
+      createdAt: Date.now(),
+    };
+    setBackupDirty(true);
+    setPersonalVariants((prev) => {
+      if (prev.some((v) => v.id === stableId)) return prev;
+      const next = [cloned, ...prev];
+      fetch(`/api/profiles/${encodeURIComponent(playerId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nickname: playerName, savedVariants: next }),
+      })
+        .then(() => fetchServerBackups())
+        .catch(() => {});
+      return next;
+    });
+    try {
+      await fetch(`/api/github-boards/${encodeURIComponent(entry.id)}/collect`, {
+        method: 'POST',
+      });
+    } catch {
+      // ignore non-critical counter increment failure
+    }
+  };
+
   const handlePublishCommunity = async (v: VariantDefinition): Promise<boolean> => {
     try {
       const cleanTitle =
@@ -721,8 +775,8 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] transition-colors duration-200">
       {/* 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-40 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 backdrop-blur-sm">
-        <div className="mx-auto max-w-[1440px] px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
+      <header className="md:sticky md:top-0 z-40 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 backdrop-blur-sm">
+        <div className="mx-auto max-w-[1440px] px-4 sm:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
           {/* Zone 1: Brand wordmark */}
           <button
             type="button"
@@ -733,7 +787,7 @@ export default function App() {
           </button>
 
           {/* Zone 2: Clean single-line text nav links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[var(--text-muted)]">
+          <nav className="hidden md:flex items-center gap-5 lg:gap-6 text-sm font-medium text-[var(--text-muted)]">
             <button
               type="button"
               onClick={() => setPage('home')}
@@ -780,6 +834,17 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setPage('github')}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                page === 'github'
+                  ? 'border-[var(--accent-primary)] text-[var(--text-primary)]'
+                  : 'border-transparent hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Tableros GitHub
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 handleCheckStatuses();
                 setPage('players');
@@ -802,13 +867,13 @@ export default function App() {
                 fetchServerBackups();
                 setShowProfileModal(true);
               }}
-              className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+              className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
             >
               <span
                 className="w-3 h-3 rounded-full shrink-0 border border-white/25"
                 style={{ backgroundColor: account.favoriteColor }}
               />
-              <span className="max-w-[140px] truncate">{playerName}</span>
+              <span className="max-w-[110px] sm:max-w-[140px] truncate">{playerName}</span>
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
                   inArenaMatch ? 'bg-amber-400' : 'bg-emerald-400'
@@ -820,13 +885,14 @@ export default function App() {
         </div>
 
         {/* Mobile navigation row */}
-        <div className="flex md:hidden border-t border-[var(--border-subtle)] px-2 py-1.5 justify-around text-xs font-medium overflow-x-auto">
+        <div className="flex md:hidden border-t border-[var(--border-subtle)] px-2 py-1.5 gap-1 justify-start sm:justify-around text-xs font-medium overflow-x-auto">
           {(
             [
               ['home', 'Inicio'],
               ['play', 'Jugar IA'],
               ['studio', 'Estudio'],
-              ['multiplayer', 'Multijugador'],
+              ['multiplayer', 'Salas'],
+              ['github', 'GitHub'],
               ['players', 'Jugadores'],
             ] as [AppPage, string][]
           ).map(([id, label]) => (
@@ -837,8 +903,10 @@ export default function App() {
                 if (id === 'players') handleCheckStatuses();
                 setPage(id);
               }}
-              className={`px-2 py-1 rounded-md whitespace-nowrap ${
-                page === id ? 'text-[var(--accent-text)] font-semibold' : 'text-[var(--text-muted)]'
+              className={`px-2.5 py-1 rounded-md whitespace-nowrap shrink-0 ${
+                page === id
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold'
+                  : 'text-[var(--text-muted)]'
               }`}
             >
               {label}
@@ -850,9 +918,9 @@ export default function App() {
       {/* Main Content */}
       <main className="flex-1">
         {page === 'home' && (
-          <div className="mx-auto max-w-[1400px] px-4 sm:px-6 py-8 space-y-10">
+          <div className="mx-auto max-w-[1400px] px-4 sm:px-6 py-6 sm:py-8 space-y-8 sm:space-y-10">
             {/* Hero Showcase */}
-            <section className="relative overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[#15181E] min-h-[380px] flex items-center">
+            <section className="relative overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[#15181E] min-h-[340px] sm:min-h-[380px] flex items-center">
               <img
                 src="/src/assets/images/kronos_studio_backdrop_1795623852176.jpg"
                 alt="Tablero artesanal en pizarra oscura y madera de nogal"
@@ -861,7 +929,7 @@ export default function App() {
               />
               <div className="absolute inset-0 bg-gradient-to-r from-[#111419] via-[#111419]/88 to-transparent" />
 
-              <div className="relative z-10 max-w-2xl p-8 sm:p-12 space-y-5">
+              <div className="relative z-10 max-w-2xl p-5 sm:p-12 space-y-4 sm:space-y-5">
                 <p className="text-xs font-medium" style={{ color: BOARD_THEMES[themeId].accentHex }}>
                   Estudio Técnico de Ajedrez · Tableros 4×4 a 12×12
                 </p>
@@ -895,6 +963,13 @@ export default function App() {
                   >
                     <Swords className="w-4 h-4" />
                     Salas en Línea
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPage('github')}
+                    className="flex items-center gap-2 rounded-lg border border-white/15 hover:bg-white/5 text-[#C8C3BA] px-4 py-2.5 text-sm font-medium transition-colors whitespace-nowrap"
+                  >
+                    Tableros GitHub
                   </button>
                 </div>
               </div>
@@ -1310,6 +1385,17 @@ export default function App() {
             onLoadVariantToPlay={openVariantInPlay}
             onCloneToEditor={(v) => openVariantInStudio(v, 'board')}
             onRefreshCommunity={fetchCommunityVariants}
+          />
+        )}
+
+        {page === 'github' && (
+          <GitHubBoardsView
+            account={account}
+            personalVariants={personalVariants}
+            onCollectToAccount={handleCollectGitHubBoard}
+            onPlayVariant={openVariantInPlay}
+            onCloneToStudio={(v) => openVariantInStudio(v, 'board')}
+            onHostMultiplayer={hostMultiplayerWithVariant}
           />
         )}
 

@@ -261,7 +261,7 @@ export const MultiplayerView: React.FC<Props> = ({
       <div className="mx-auto max-w-[1440px] px-4 sm:px-6 py-5">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Room Controls & Players */}
-          <aside className="lg:col-span-3 space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+          <aside className="order-2 lg:order-1 lg:col-span-3 space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold truncate">{roomState.title}</h3>
@@ -386,9 +386,9 @@ export const MultiplayerView: React.FC<Props> = ({
             )}
           </aside>
 
-          {/* Synchronized Board */}
-          <section className="lg:col-span-6 flex flex-col items-center">
-            <div className="w-full max-w-[720px] flex items-center justify-between mb-3 px-1 text-sm">
+          {/* Synchronized Board (First on Mobile!) */}
+          <section className="order-1 lg:order-2 lg:col-span-6 flex flex-col items-center">
+            <div className="w-full max-w-[720px] flex flex-wrap items-center justify-between gap-2 mb-3 px-1 text-sm">
               <div className="font-semibold">
                 {roomState.status === 'waiting'
                   ? 'Esperando al segundo jugador...'
@@ -421,10 +421,10 @@ export const MultiplayerView: React.FC<Props> = ({
               />
 
               {pendingPromotions && (
-                <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 rounded-xl">
-                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-2xl">
+                <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 rounded-xl p-3">
+                  <div className="max-w-[92vw] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-2xl">
                     <p className="text-sm font-semibold mb-3 text-center">Elige promoción</p>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap justify-center gap-2">
                       {pendingPromotions.map((m) => {
                         const def = m.promotionDefId ? gs.variant.pieces[m.promotionDefId] : null;
                         if (!def) return null;
@@ -450,7 +450,7 @@ export const MultiplayerView: React.FC<Props> = ({
           </section>
 
           {/* Integrated Real-Time Chat */}
-          <aside className="lg:col-span-3 flex flex-col h-[520px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+          <aside className="order-3 lg:col-span-3 flex flex-col h-[360px] lg:h-[520px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
             <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-subtle)]">
               <span className="flex items-center gap-2 text-sm font-semibold">
                 <MessageSquare className="w-4 h-4 text-[var(--accent-text)]" />
@@ -702,8 +702,8 @@ export const MultiplayerView: React.FC<Props> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1 rounded-lg bg-[var(--bg-surface)] p-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[var(--bg-surface)] p-1">
               {['Todas', 'Clásico', 'Histórico', 'Táctico', 'Fantasía', 'Comunidad'].map((cat) => (
                 <button
                   key={cat}

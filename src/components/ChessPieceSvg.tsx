@@ -705,12 +705,12 @@ export const ChessPieceSvg: React.FC<Props> = ({
   color,
   styleId,
   code,
-  className = 'w-full h-full',
+  className = 'block w-full h-full',
 }) => {
   const uid = useId().replace(/:/g, '');
   const isWhite = color === 'w';
 
-  // --- Special Skin 1: Authentic 8-Bit Pixel Art ---
+  // --- Special Skin 1: Authentic 8-Bit Pixel Art (UNCHANGED) ---
   if (styleId === 'pixel_8bit') {
     const rows = getPixelSpriteRows(glyph);
     const outlineCol = isWhite ? '#1D2B19' : '#D7E894';
@@ -749,23 +749,57 @@ export const ChessPieceSvg: React.FC<Props> = ({
     );
   }
 
-  // --- Special Skin 2: Blueprint Cyanotype Wireframe ---
+  // --- Special Skin 2: Cianotipia Orbital (CAD Blueprint & Vector Reticle) ---
   if (styleId === 'blueprint') {
-    const bpFill = isWhite ? '#E0F4FF' : '#09223B';
-    const bpStroke = isWhite ? '#FFFFFF' : '#5EEAD4';
+    const hatchBpId = `bp_hatch_${uid}`;
+    const bpFill = isWhite ? '#E6F6FF' : '#071B33';
+    const bpStroke = isWhite ? '#FFFFFF' : '#38BDF8';
+    const bpAccent = isWhite ? '#7DD3FC' : '#BAE6FD';
     return (
-      <svg viewBox="0 0 44 44" className={className} aria-hidden="true">
-        {/* Technical corner ticks */}
-        <path
-          d="M5 9V5h4M35 5h4v4M5 35v4h4M39 35v4h-4"
+      <svg
+        viewBox="0 0 44 44"
+        className={className}
+        style={{ filter: 'drop-shadow(0 0 3px rgba(56, 189, 248, 0.35))' }}
+        aria-hidden="true"
+      >
+        <defs>
+          <pattern id={hatchBpId} width="3.5" height="3.5" patternTransform="rotate(-45)" patternUnits="userSpaceOnUse">
+            <line x1="0" y1="0" x2="0" y2="3.5" stroke={bpStroke} strokeWidth="0.7" strokeOpacity="0.32" />
+          </pattern>
+        </defs>
+        {/* Orbital drafting reticle & crosshair axes */}
+        <circle
+          cx="22"
+          cy="22"
+          r="18.5"
           fill="none"
-          stroke={bpStroke}
-          strokeWidth="1"
+          stroke={bpAccent}
+          strokeWidth="0.65"
+          strokeDasharray="1.8 2.4"
           strokeOpacity="0.45"
         />
+        <path
+          d="M4 9V4h5M35 4h5v5M4 35v5h5M40 35v5h-5M22 2v3M22 39v3M2 22h3M39 22h3"
+          fill="none"
+          stroke={bpStroke}
+          strokeWidth="0.95"
+          strokeOpacity="0.55"
+        />
+        {/* Offset cyan projection trace */}
+        <g
+          fill="none"
+          stroke={bpAccent}
+          strokeWidth="0.9"
+          strokeDasharray="2 1.6"
+          strokeOpacity="0.68"
+          transform="translate(2.1, 2.1) scale(0.91)"
+        >
+          {getGlyphGeometry(glyph, 'geometric')}
+        </g>
+        {/* Main blueprint wireframe body */}
         <g
           fill={bpFill}
-          fillOpacity={isWhite ? '0.32' : '0.72'}
+          fillOpacity={isWhite ? '0.26' : '0.82'}
           stroke={bpStroke}
           strokeWidth="1.9"
           strokeLinejoin="round"
@@ -773,16 +807,16 @@ export const ChessPieceSvg: React.FC<Props> = ({
         >
           {getGlyphGeometry(glyph, 'geometric')}
         </g>
-        <g
-          fill="none"
-          stroke={bpStroke}
-          strokeWidth="0.9"
-          strokeDasharray="2.2 1.6"
-          strokeOpacity="0.7"
-          transform="translate(2.2, 2.2) scale(0.9)"
-        >
-          {getGlyphGeometry(glyph, 'geometric')}
-        </g>
+        {/* Technical cross-hatch overlay on dark pieces */}
+        {!isWhite && (
+          <g fill={`url(#${hatchBpId})`} stroke="none">
+            {getGlyphGeometry(glyph, 'geometric')}
+          </g>
+        )}
+        {/* CAD vertex control nodes */}
+        <circle cx="22" cy="8.5" r="1.35" fill={bpAccent} />
+        <circle cx="11.5" cy="37.5" r="1.15" fill={bpStroke} />
+        <circle cx="32.5" cy="37.5" r="1.15" fill={bpStroke} />
         {code && !['king', 'queen', 'rook', 'bishop', 'knight', 'pawn'].includes(glyph) && (
           <text
             x="22"
@@ -800,29 +834,78 @@ export const ChessPieceSvg: React.FC<Props> = ({
     );
   }
 
-  // --- Special Skin 3: Imperial Jade & Gold ---
+  // --- Special Skin 3: Jade y Kintsugi (Imperial Porcelain, Nephrite & Golden Veins) ---
   if (styleId === 'jade_gold') {
-    const jadeFill = isWhite ? '#F6F2E4' : '#164E40';
-    const jadeStroke = isWhite ? '#204E42' : '#D4AF37';
-    const goldRim = '#D4AF37';
+    const gradId = `jade_grad_${uid}`;
+    const clipId = `jade_clip_${uid}`;
+    const jadeStroke = isWhite ? '#1D4D40' : '#F3D06B';
+    const goldPrimary = '#E5B94B';
+    const goldShine = '#FFF1B8';
     return (
       <svg
         viewBox="0 0 44 44"
         className={className}
-        style={{ filter: 'drop-shadow(0 2px 3px rgba(0,0,0,0.48))' }}
+        style={{ filter: 'drop-shadow(0 2px 3px rgba(0,0,0,0.52))' }}
         aria-hidden="true"
       >
+        <defs>
+          <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+            {isWhite ? (
+              <>
+                <stop offset="0%" stopColor="#FFFDF7" />
+                <stop offset="55%" stopColor="#EFE8D4" />
+                <stop offset="100%" stopColor="#D7CCAE" />
+              </>
+            ) : (
+              <>
+                <stop offset="0%" stopColor="#1E6B56" />
+                <stop offset="55%" stopColor="#12473A" />
+                <stop offset="100%" stopColor="#092921" />
+              </>
+            )}
+          </linearGradient>
+          <clipPath id={clipId}>
+            {getGlyphGeometry(glyph, 'staunton')}
+          </clipPath>
+        </defs>
         <g
-          fill={jadeFill}
+          fill={`url(#${gradId})`}
           stroke={jadeStroke}
-          strokeWidth="1.9"
+          strokeWidth="2.1"
           strokeLinejoin="round"
           strokeLinecap="round"
         >
           {getGlyphGeometry(glyph, 'staunton')}
         </g>
-        <rect x="10.5" y="36" width="23" height="3.2" rx="1.2" fill={goldRim} stroke="#231B07" strokeWidth="0.8" />
-        <circle cx="22" cy="8.5" r="1.4" fill={goldRim} />
+        {/* Golden Kintsugi crack veins clipped inside the piece */}
+        <g clipPath={`url(#${clipId})`} fill="none" strokeLinecap="round">
+          <path
+            d="M12 18l7 4-3 6 8 5M29 15l-5 6 4 6M19 13l3 4"
+            stroke={goldPrimary}
+            strokeWidth="1.25"
+            strokeOpacity="0.92"
+          />
+          <path
+            d="M12.3 18.2l6.7 3.8-3 6 8 5"
+            stroke={goldShine}
+            strokeWidth="0.45"
+            strokeOpacity="0.85"
+          />
+        </g>
+        {/* Double gold hairline rim & gleaming 24k pedestal */}
+        <g
+          fill="none"
+          stroke={goldPrimary}
+          strokeWidth="0.65"
+          strokeOpacity="0.72"
+          strokeLinejoin="round"
+        >
+          {getGlyphGeometry(glyph, 'staunton')}
+        </g>
+        <rect x="10.5" y="35.8" width="23" height="3.5" rx="1.4" fill={goldPrimary} stroke="#231B07" strokeWidth="0.85" />
+        <line x1="12.5" y1="36.8" x2="31.5" y2="36.8" stroke={goldShine} strokeWidth="0.6" strokeOpacity="0.85" />
+        <circle cx="22" cy="8.5" r="1.75" fill={goldPrimary} stroke="#231B07" strokeWidth="0.55" />
+        <circle cx="21.5" cy="8" r="0.55" fill={goldShine} />
         {code && !['king', 'queen', 'rook', 'bishop', 'knight', 'pawn'].includes(glyph) && (
           <text
             x="22"
@@ -831,7 +914,7 @@ export const ChessPieceSvg: React.FC<Props> = ({
             fontSize="8"
             fontWeight="700"
             fontFamily="JetBrains Mono, monospace"
-            fill={isWhite ? '#164E40' : '#F6E299'}
+            fill={isWhite ? '#134035' : '#FFF1B8'}
           >
             {code}
           </text>
@@ -840,18 +923,37 @@ export const ChessPieceSvg: React.FC<Props> = ({
     );
   }
 
-  // --- Special Skin 4: Medieval Woodcut Parchment Ink ---
+  // --- Special Skin 4: Códice Alquímico (Illuminated Manuscript, Halo & Vermilion Crest) ---
   if (styleId === 'ink_woodcut') {
     const hatchId = `hatch_${uid}`;
-    const paperFill = isWhite ? '#F7EAD2' : '#3C2617';
-    const inkStroke = isWhite ? '#2B1B11' : '#E8CFA8';
+    const paperFill = isWhite ? '#F9EDD6' : '#2C1B10';
+    const inkStroke = isWhite ? '#24150B' : '#EED7B2';
+    const vermilion = '#C83E2B';
     return (
       <svg viewBox="0 0 44 44" className={className} aria-hidden="true">
         <defs>
-          <pattern id={hatchId} width="4" height="4" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
-            <line x1="0" y1="0" x2="0" y2="4" stroke={inkStroke} strokeWidth="0.8" strokeOpacity="0.28" />
+          <pattern id={hatchId} width="3.8" height="3.8" patternTransform="rotate(42)" patternUnits="userSpaceOnUse">
+            <line x1="0" y1="0" x2="0" y2="3.8" stroke={inkStroke} strokeWidth="0.85" strokeOpacity="0.34" />
           </pattern>
         </defs>
+        {/* Celestial manuscript halo & alchemical diamond sigil */}
+        <circle
+          cx="22"
+          cy="19"
+          r="15.5"
+          fill="none"
+          stroke={vermilion}
+          strokeWidth="0.85"
+          strokeOpacity="0.6"
+          strokeDasharray="2.5 1.8"
+        />
+        <polygon
+          points="22,3.5 36.5,19 22,34.5 7.5,19"
+          fill="none"
+          stroke={inkStroke}
+          strokeWidth="0.65"
+          strokeOpacity="0.38"
+        />
         <g
           fill={paperFill}
           stroke={inkStroke}
@@ -864,6 +966,9 @@ export const ChessPieceSvg: React.FC<Props> = ({
         <g fill={`url(#${hatchId})`} stroke="none">
           {getGlyphGeometry(glyph, 'staunton')}
         </g>
+        {/* Rubricated vermilion ink accents */}
+        <circle cx="22" cy="8.8" r="1.7" fill={vermilion} stroke={inkStroke} strokeWidth="0.6" />
+        <line x1="12.5" y1="36.2" x2="31.5" y2="36.2" stroke={vermilion} strokeWidth="1.2" strokeLinecap="round" />
         {code && !['king', 'queen', 'rook', 'bishop', 'knight', 'pawn'].includes(glyph) && (
           <text
             x="22"
@@ -881,18 +986,34 @@ export const ChessPieceSvg: React.FC<Props> = ({
     );
   }
 
-  // --- Special Skin 5: Cyber Silicon Circuit PCB ---
+  // --- Special Skin 5: Silicio Cuántico (Hex Silicon Die, Dual Cyan + Copper Traces) ---
   if (styleId === 'circuit') {
-    const pcbFill = isWhite ? '#E2F1F0' : '#0F171F';
-    const pcbStroke = isWhite ? '#0E4C46' : '#2DD4BF';
-    const traceColor = isWhite ? '#0F9D8A' : '#5EEAD4';
+    const pcbFill = isWhite ? '#E5F7F5' : '#0B131C';
+    const pcbStroke = isWhite ? '#0F5C53' : '#2DD4BF';
+    const traceCyan = isWhite ? '#0D9488' : '#5EEAD4';
+    const traceCopper = isWhite ? '#D97706' : '#F59E0B';
     return (
       <svg
         viewBox="0 0 44 44"
         className={className}
-        style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.55))' }}
+        style={{ filter: 'drop-shadow(0 1px 3px rgba(0,0,0,0.6))' }}
         aria-hidden="true"
       >
+        {/* Hexagonal silicon wafer frame & IC pins */}
+        <polygon
+          points="22,3 38,11.5 38,32.5 22,41 6,32.5 6,11.5"
+          fill="none"
+          stroke={traceCyan}
+          strokeWidth="0.7"
+          strokeOpacity="0.35"
+        />
+        <path
+          d="M14 40v2.5M18 40v2.5M22 40v2.5M26 40v2.5M30 40v2.5"
+          stroke={traceCopper}
+          strokeWidth="1.15"
+          strokeLinecap="round"
+          strokeOpacity="0.8"
+        />
         <g
           fill={pcbFill}
           stroke={pcbStroke}
@@ -902,17 +1023,24 @@ export const ChessPieceSvg: React.FC<Props> = ({
         >
           {getGlyphGeometry(glyph, 'geometric')}
         </g>
-        {/* Circuit trace + solder pads */}
+        {/* Dual cyan + copper PCB traces & micro-vias */}
         <path
-          d="M22 15v8l-4 4v5M22 23l4 4v5"
+          d="M22 14v9l-4.5 4.5v5M22 23l4.5 4.5v5"
           fill="none"
-          stroke={traceColor}
-          strokeWidth="1.3"
+          stroke={traceCyan}
+          strokeWidth="1.25"
           strokeLinecap="round"
         />
-        <circle cx="22" cy="15" r="1.6" fill={traceColor} />
-        <circle cx="18" cy="32" r="1.4" fill={traceColor} />
-        <circle cx="26" cy="32" r="1.4" fill={traceColor} />
+        <path
+          d="M15 21h3.5l2.5 2h2l2.5-2H29"
+          fill="none"
+          stroke={traceCopper}
+          strokeWidth="1.1"
+          strokeLinecap="round"
+        />
+        <circle cx="22" cy="14" r="1.65" fill={traceCopper} />
+        <circle cx="17.5" cy="32.5" r="1.35" fill={traceCyan} />
+        <circle cx="26.5" cy="32.5" r="1.35" fill={traceCyan} />
         {code && !['king', 'queen', 'rook', 'bishop', 'knight', 'pawn'].includes(glyph) && (
           <text
             x="22"

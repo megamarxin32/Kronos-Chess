@@ -1,18 +1,26 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   Eraser,
   FlipVertical,
   Globe,
+  Layers,
   Play,
   Redo2,
-  Save,
+  Rows3,
+  Scale,
+  Search,
+  Shuffle,
+  Sparkles,
   Swords,
   Trash2,
   Undo2,
   Upload,
+  Wand2,
 } from 'lucide-react';
+import { estimateDynamicPieceValue } from '../engine/ai';
 import { BOARD_CONFIG_PRESETS } from '../engine/presets';
 import type {
   Color,
@@ -43,6 +51,8 @@ type BrushMode =
   | { kind: 'promo_zone'; color: Color }
   | { kind: 'special_tile'; tileType: SpecialTileType; pairId?: string };
 
+type SymmetryMode = 'none' | 'mirror_v' | 'mirror_h' | 'radial_4';
+
 export const BoardEditorView: React.FC<Props> = ({
   variant,
   onUpdateVariant,
@@ -55,6 +65,8 @@ export const BoardEditorView: React.FC<Props> = ({
 }) => {
   const [brushColor, setBrushColor] = useState<Color>('w');
   const [portalPair, setPortalPair] = useState<'A' | 'B' | 'C'>('A');
+  const [symmetry, setSymmetry] = useState<SymmetryMode>('none');
+  const [pieceSearch, setPieceSearch] = useState('');
   const [brush, setBrush] = useState<BrushMode>({
     kind: 'piece',
     defId: 'queen',
@@ -66,6 +78,89 @@ export const BoardEditorView: React.FC<Props> = ({
   const [past, setPast] = useState<VariantDefinition[]>([]);
   const [future, setFuture] = useState<VariantDefinition[]>([]);
   const importRef = useRef<HTMLInputElement | null>(null);
+
+  const balanceAudit = useMemo(() => {
+    let whiteMaterial = 0;
+    let blackMaterial = 0;
+    let whiteCount = 0;
+    let blackCount = 0;
+    let whiteRoyals = 0;
+    let blackRoyals = 0;
+    const portalCounts: Record<string, number> = {};
+    let specialCount = 0;
+
+    for (let r = 0; r < variant.height; r++) {
+      for (let c = 0; c < variant.width; c++) {
+        const slot = variant.initialBoard[r]?.[c];
+        if (slot) {
+          const def = variant.pieces[slot.defId];
+          const val = def ? (def.isRoyal ? 0 : estimateDynamicPieceValue(def, variant)) : 100;
+          if (slot.color === 'w') {
+            whiteMaterial += val;
+            whiteCount++;
+            if (def?.isRoyal) whiteRoyals++;
+          } else {
+            blackMaterial += val;
+            blackCount++;
+            if (def?.isRoyal) blackRoyals++;
+          }
+        }
+        const tile = variant.specialTiles[r]?.[c];
+        if (tile && tile.type !== 'normal') {
+          specialCount++;
+          if (tile.type === 'portal') {
+            const pid = tile.pairId || 'A';
+            portalCounts[pid] = (portalCounts[pid] || 0) + 1;
+          }
+        }
+      }
+    }
+
+    const totalMat = whiteMaterial + blackMaterial;
+    const whitePct = totalMat > 0 ? Math.round((whiteMaterial / totalMat) * 100) : 50;
+    const diff = whiteMaterial - blackMaterial;
+    const warnings: string[] = [];
+    if (whiteRoyals === 0 || blackRoyals === 0) {
+      warnings.push('Falta pieza real (Rey) en uno o ambos bandos.');
+    }
+    if (whiteRoyals > 1 || blackRoyals > 1) {
+      warnings.push('Múltiples piezas reales activas.');
+    }
+    for (const [pid, cnt] of Object.entries(portalCounts)) {
+      if (cnt === 1) warnings.push(`Portal ${pid} sin pareja (necesita ≥2 casillas).`);
+    }
+    if (
+      (variant.promotionZones.w.length === 0 || variant.promotionZones.b.length === 0) &&
+      variant.promotionZones.promotePool.length > 0
+    ) {
+      warnings.push('Sin zona de promoción marcada en algún bando.');
+    }
+
+    return {
+      whiteMaterial,
+      blackMaterial,
+      whiteCount,
+      blackCount,
+      whiteRoyals,
+      blackRoyals,
+      specialCount,
+      whitePct,
+      diff,
+      warnings,
+    };
+  }, [variant]);
+
+  const filteredPieces = useMemo(() => {
+    const q = pieceSearch.trim().toLowerCase();
+    const list = Object.values(variant.pieces);
+    if (!q) return list;
+    return list.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.code.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q)
+    );
+  }, [variant.pieces, pieceSearch]);
 
   const commitVariant = (next: VariantDefinition) => {
     setPast((prev) => [...prev.slice(-29), JSON.parse(JSON.stringify(variant))]);
@@ -194,47 +289,85 @@ export const BoardEditorView: React.FC<Props> = ({
     return exists ? list.filter(([lr, lc]) => lr !== r || lc !== c) : [...list, [r, c]];
   };
 
+  const getSymmetryTargets = (r: number, c: number, baseColor: Color): Array<{ r: number; c: number; color: Color }> => {
+    const h = variant.height;
+    const w = variant.width;
+    const oppColor: Color = baseColor === 'w' ? 'b' : 'w';
+    const raw: Array<{ r: number; c: number; color: Color }> = [{ r, c, color: baseColor }];
+
+    if (symmetry === 'mirror_v') {
+      raw.push({ r: h - 1 - r, c, color: oppColor });
+    } else if (symmetry === 'mirror_h') {
+      raw.push({ r, c: w - 1 - c, color: baseColor });
+    } else if (symmetry === 'radial_4') {
+      raw.push({ r, c: w - 1 - c, color: baseColor });
+      raw.push({ r: h - 1 - r, c, color: oppColor });
+      raw.push({ r: h - 1 - r, c: w - 1 - c, color: oppColor });
+    }
+
+    const seen = new Set<string>();
+    const deduped: Array<{ r: number; c: number; color: Color }> = [];
+    for (const t of raw) {
+      if (t.r < 0 || t.r >= h || t.c < 0 || t.c >= w) continue;
+      const key = `${t.r},${t.c}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        deduped.push(t);
+      }
+    }
+    return deduped;
+  };
+
   const handleCellAction = (r: number, c: number) => {
     if (brush.kind === 'piece') {
-      const nextBoard = variant.initialBoard.map((row, rr) =>
-        row.map((cell, cc) =>
-          rr === r && cc === c ? { defId: brush.defId, color: brushColor } : cell
-        )
-      );
+      const targets = getSymmetryTargets(r, c, brushColor);
+      const nextBoard = variant.initialBoard.map((row) => [...row]);
+      for (const t of targets) {
+        nextBoard[t.r][t.c] = { defId: brush.defId, color: t.color };
+      }
       commitVariant({ ...variant, initialBoard: nextBoard });
     } else if (brush.kind === 'erase_piece') {
-      const nextBoard = variant.initialBoard.map((row, rr) =>
-        row.map((cell, cc) => (rr === r && cc === c ? null : cell))
-      );
+      const targets = getSymmetryTargets(r, c, brushColor);
+      const nextBoard = variant.initialBoard.map((row) => [...row]);
+      for (const t of targets) {
+        nextBoard[t.r][t.c] = null;
+      }
       commitVariant({ ...variant, initialBoard: nextBoard });
     } else if (brush.kind === 'start_zone') {
-      const col = brush.color;
+      const targets = getSymmetryTargets(r, c, brush.color);
+      let nextW = [...variant.startZones.w];
+      let nextB = [...variant.startZones.b];
+      for (const t of targets) {
+        if (t.color === 'w') nextW = toggleCoordInList(nextW, t.r, t.c);
+        else nextB = toggleCoordInList(nextB, t.r, t.c);
+      }
       commitVariant({
         ...variant,
-        startZones: {
-          ...variant.startZones,
-          [col]: toggleCoordInList(variant.startZones[col], r, c),
-        },
+        startZones: { w: nextW, b: nextB },
       });
     } else if (brush.kind === 'promo_zone') {
-      const col = brush.color;
+      const targets = getSymmetryTargets(r, c, brush.color);
+      let nextW = [...variant.promotionZones.w];
+      let nextB = [...variant.promotionZones.b];
+      for (const t of targets) {
+        if (t.color === 'w') nextW = toggleCoordInList(nextW, t.r, t.c);
+        else nextB = toggleCoordInList(nextB, t.r, t.c);
+      }
       commitVariant({
         ...variant,
-        promotionZones: {
-          ...variant.promotionZones,
-          [col]: toggleCoordInList(variant.promotionZones[col], r, c),
-        },
+        promotionZones: { ...variant.promotionZones, w: nextW, b: nextB },
       });
     } else if (brush.kind === 'special_tile') {
-      const nextTiles = variant.specialTiles.map((row, rr) =>
-        row.map((cell, cc) => {
-          if (rr !== r || cc !== c) return cell;
-          if (brush.tileType === 'normal') return null;
-          return brush.tileType === 'portal'
-            ? { type: 'portal' as const, pairId: portalPair }
-            : { type: brush.tileType };
-        })
-      );
+      const targets = getSymmetryTargets(r, c, brushColor);
+      const nextTiles = variant.specialTiles.map((row) => [...row]);
+      for (const t of targets) {
+        nextTiles[t.r][t.c] =
+          brush.tileType === 'normal'
+            ? null
+            : brush.tileType === 'portal'
+              ? { type: 'portal' as const, pairId: portalPair }
+              : { type: brush.tileType };
+      }
       commitVariant({ ...variant, specialTiles: nextTiles });
     }
   };
@@ -252,6 +385,122 @@ export const BoardEditorView: React.FC<Props> = ({
     }
     commitVariant({ ...variant, initialBoard: nextBoard });
     showNotice('Piezas blancas espejadas en el bando negro.');
+  };
+
+  const handleShuffle960 = () => {
+    const w = variant.width;
+    const h = variant.height;
+    const whiteRank = [...(variant.initialBoard[h - 1] || [])];
+    const indices: number[] = [];
+    const piecesToShuffle: string[] = [];
+
+    for (let c = 0; c < w; c++) {
+      if (whiteRank[c]) {
+        indices.push(c);
+        piecesToShuffle.push(whiteRank[c]!.defId);
+      }
+    }
+
+    if (piecesToShuffle.length < 2) {
+      const fallbackPool = ['rook', 'knight', 'bishop', 'queen', 'king', 'bishop', 'knight', 'rook'];
+      for (let c = 0; c < w; c++) {
+        indices.push(c);
+        piecesToShuffle.push(fallbackPool[c % fallbackPool.length]);
+      }
+    }
+
+    for (let i = piecesToShuffle.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [piecesToShuffle[i], piecesToShuffle[j]] = [piecesToShuffle[j], piecesToShuffle[i]];
+    }
+
+    const nextBoard = variant.initialBoard.map((row) => [...row]);
+    indices.forEach((colIdx, idx) => {
+      const defId = piecesToShuffle[idx];
+      nextBoard[h - 1][colIdx] = { defId, color: 'w' };
+      nextBoard[0][colIdx] = { defId, color: 'b' };
+    });
+
+    commitVariant({ ...variant, initialBoard: nextBoard });
+    showNotice('Primera fila mezclada simétricamente (estilo Chess960).');
+  };
+
+  const handleGenerateTerrain = () => {
+    const h = variant.height;
+    const w = variant.width;
+    const nextTiles = Array.from({ length: h }, () =>
+      Array.from({ length: w }, () => null as VariantDefinition['specialTiles'][number][number])
+    );
+
+    const midMin = Math.max(1, Math.floor(h * 0.25));
+    const types: SpecialTileType[] = ['boost', 'ice', 'heal', 'trap', 'sanctuary', 'void'];
+
+    for (let r = midMin; r <= Math.floor((h - 1) / 2); r++) {
+      for (let c = 0; c < Math.ceil(w / 2); c++) {
+        if (Math.random() < 0.22) {
+          const tType = types[Math.floor(Math.random() * types.length)];
+          const targets = [
+            [r, c],
+            [r, w - 1 - c],
+            [h - 1 - r, c],
+            [h - 1 - r, w - 1 - c],
+          ];
+          for (const [tr, tc] of targets) {
+            if (!variant.initialBoard[tr]?.[tc]) {
+              nextTiles[tr][tc] = { type: tType };
+            }
+          }
+        }
+      }
+    }
+
+    if (w >= 6 && h >= 6) {
+      const pr = Math.floor(h / 2);
+      nextTiles[pr][0] = { type: 'portal', pairId: 'A' };
+      nextTiles[h - 1 - pr][w - 1] = { type: 'portal', pairId: 'A' };
+    }
+
+    commitVariant({ ...variant, specialTiles: nextTiles });
+    showNotice('Terreno simétrico procedural generado.');
+  };
+
+  const handleFillRowWithBrush = () => {
+    const h = variant.height;
+    if (brush.kind === 'piece') {
+      const targetRow = brushColor === 'w' ? (h >= 6 ? h - 2 : h - 1) : (h >= 6 ? 1 : 0);
+      const nextBoard = variant.initialBoard.map((row, rr) =>
+        rr === targetRow
+          ? row.map(() => ({ defId: brush.defId, color: brushColor }))
+          : row
+      );
+      commitVariant({ ...variant, initialBoard: nextBoard });
+      showNotice(`Fila ${h - targetRow} rellenada con ${variant.pieces[brush.defId]?.name || brush.defId}.`);
+    } else if (brush.kind === 'special_tile') {
+      const midRow = Math.floor(h / 2);
+      const nextTiles = variant.specialTiles.map((row, rr) =>
+        rr === midRow
+          ? row.map(() =>
+              brush.tileType === 'normal'
+                ? null
+                : brush.tileType === 'portal'
+                  ? { type: 'portal' as const, pairId: portalPair }
+                  : { type: brush.tileType }
+            )
+          : row
+      );
+      commitVariant({ ...variant, specialTiles: nextTiles });
+      showNotice(`Fila central rellenada con casillas especiales.`);
+    } else {
+      showNotice('Selecciona una pieza o casilla especial para rellenar una fila.');
+    }
+  };
+
+  const handleClearSpecialTilesOnly = () => {
+    const nextTiles = Array.from({ length: variant.height }, () =>
+      Array.from({ length: variant.width }, () => null)
+    );
+    commitVariant({ ...variant, specialTiles: nextTiles });
+    showNotice('Casillas especiales limpiadas.');
   };
 
   const handleClearBoard = () => {
@@ -347,7 +596,7 @@ export const BoardEditorView: React.FC<Props> = ({
               }}
               className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--accent-soft)] px-3 py-2 text-xs font-medium whitespace-nowrap"
             >
-              <Save className="w-3.5 h-3.5" />
+              <Sparkles className="w-3.5 h-3.5" />
               Guardar
             </button>
           </StudioTooltip>
@@ -396,7 +645,7 @@ export const BoardEditorView: React.FC<Props> = ({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Palette: Pieces, Zones, Special Tiles */}
-        <aside className="lg:col-span-3 space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+        <aside className="order-2 lg:order-1 lg:col-span-3 space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[var(--text-muted)]">Color de Pincel</span>
             <div className="flex gap-1 rounded-lg bg-[var(--bg-canvas)] p-0.5">
@@ -437,10 +686,12 @@ export const BoardEditorView: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Pieces Grid */}
+          {/* Pieces Grid + Search */}
           <div>
             <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-medium text-[var(--text-muted)]">Piezas Disponibles</span>
+              <span className="text-xs font-medium text-[var(--text-muted)]">
+                Piezas ({filteredPieces.length})
+              </span>
               <StudioTooltip
                 title="Borrador de Piezas"
                 description="Activa la goma para retirar piezas individuales del tablero sin alterar las casillas especiales subyacentes."
@@ -459,8 +710,18 @@ export const BoardEditorView: React.FC<Props> = ({
                 </button>
               </StudioTooltip>
             </div>
+            <div className="relative mb-2">
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={pieceSearch}
+                onChange={(e) => setPieceSearch(e.target.value)}
+                placeholder="Buscar pieza o código..."
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pl-7 pr-2.5 py-1 text-[11px]"
+              />
+            </div>
             <div className="grid grid-cols-4 gap-1.5 max-h-52 overflow-y-auto pr-1">
-              {Object.values(variant.pieces).map((p) => {
+              {filteredPieces.map((p) => {
                 const active = brush.kind === 'piece' && brush.defId === p.id;
                 return (
                   <StudioTooltip
@@ -617,12 +878,12 @@ export const BoardEditorView: React.FC<Props> = ({
           </div>
         </aside>
 
-        {/* Center Board Canvas */}
-        <section className="lg:col-span-6 flex flex-col items-center space-y-3">
+        {/* Center Board Canvas (First on Mobile!) */}
+        <section className="order-1 lg:order-2 lg:col-span-6 flex flex-col items-center space-y-3">
           <div className="w-full max-w-[720px] flex flex-wrap items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
               <label className="flex items-center gap-1.5">
-                <span className="text-[var(--text-muted)]">Columnas:</span>
+                <span className="text-[var(--text-muted)]">Col:</span>
                 <select
                   value={variant.width}
                   onChange={(e) => resizeBoard(Number(e.target.value), variant.height)}
@@ -634,7 +895,7 @@ export const BoardEditorView: React.FC<Props> = ({
                 </select>
               </label>
               <label className="flex items-center gap-1.5">
-                <span className="text-[var(--text-muted)]">Filas:</span>
+                <span className="text-[var(--text-muted)]">Fil:</span>
                 <select
                   value={variant.height}
                   onChange={(e) => resizeBoard(variant.width, Number(e.target.value))}
@@ -645,9 +906,27 @@ export const BoardEditorView: React.FC<Props> = ({
                   ))}
                 </select>
               </label>
+              <StudioTooltip
+                title="Simetría en Vivo"
+                description="Al pintar una casilla, replica automáticamente el trazo de forma vertical, horizontal o radial de 4 esquinas."
+              >
+                <label className="flex items-center gap-1.5">
+                  <span className="text-[var(--text-muted)]">Simetría:</span>
+                  <select
+                    value={symmetry}
+                    onChange={(e) => setSymmetry(e.target.value as SymmetryMode)}
+                    className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-xs"
+                  >
+                    <option value="none">Ninguna</option>
+                    <option value="mirror_v">Vertical (B/N)</option>
+                    <option value="mirror_h">Horizontal (I/D)</option>
+                    <option value="radial_4">Radial 4x</option>
+                  </select>
+                </label>
+              </StudioTooltip>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <StudioTooltip
                 title="Deshacer Cambio (Ctrl+Z)"
                 description="Revierte la última colocación de pieza, pintura de casilla especial o cambio de tamaño en el editor."
@@ -656,7 +935,7 @@ export const BoardEditorView: React.FC<Props> = ({
                   type="button"
                   disabled={past.length === 0}
                   onClick={handleUndo}
-                  className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] disabled:opacity-35 px-2.5 py-1.5 text-xs"
+                  className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] disabled:opacity-35 px-2 py-1.5 text-xs"
                 >
                   <Undo2 className="w-3.5 h-3.5" />
                 </button>
@@ -669,7 +948,7 @@ export const BoardEditorView: React.FC<Props> = ({
                   type="button"
                   disabled={future.length === 0}
                   onClick={handleRedo}
-                  className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] disabled:opacity-35 px-2.5 py-1.5 text-xs"
+                  className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] disabled:opacity-35 px-2 py-1.5 text-xs"
                 >
                   <Redo2 className="w-3.5 h-3.5" />
                 </button>
@@ -684,7 +963,58 @@ export const BoardEditorView: React.FC<Props> = ({
                   className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] px-2.5 py-1.5 text-xs"
                 >
                   <FlipVertical className="w-3.5 h-3.5" />
-                  Espejar Negras
+                  <span className="hidden sm:inline">Espejar</span>
+                </button>
+              </StudioTooltip>
+              <StudioTooltip
+                title="Barajar 1ª Fila (Chess960)"
+                description="Mezcla aleatoriamente las piezas mayores de la primera fila y refleja el orden exacto en el bando negro."
+              >
+                <button
+                  type="button"
+                  onClick={handleShuffle960}
+                  className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] px-2.5 py-1.5 text-xs"
+                >
+                  <Shuffle className="w-3.5 h-3.5 text-sky-400" />
+                  <span>960</span>
+                </button>
+              </StudioTooltip>
+              <StudioTooltip
+                title="Generar Terreno Procedural"
+                description="Coloca de forma simétrica un patrón táctico de casillas especiales y portales en la zona central sin pisar piezas."
+              >
+                <button
+                  type="button"
+                  onClick={handleGenerateTerrain}
+                  className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] px-2.5 py-1.5 text-xs"
+                >
+                  <Wand2 className="w-3.5 h-3.5 text-amber-400" />
+                  <span className="hidden sm:inline">Terreno</span>
+                </button>
+              </StudioTooltip>
+              <StudioTooltip
+                title="Rellenar Fila con Pincel"
+                description="Llena automáticamente una fila completa con la pieza o casilla especial seleccionada en el pincel activo."
+              >
+                <button
+                  type="button"
+                  onClick={handleFillRowWithBrush}
+                  className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] px-2.5 py-1.5 text-xs"
+                >
+                  <Rows3 className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="hidden sm:inline">Rellenar Fila</span>
+                </button>
+              </StudioTooltip>
+              <StudioTooltip
+                title="Limpiar Solo Casillas Especiales"
+                description="Elimina únicamente portales, vacíos, hielo e impulso del tablero conservando intactas todas las piezas colocadas."
+              >
+                <button
+                  type="button"
+                  onClick={handleClearSpecialTilesOnly}
+                  className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:text-amber-400 px-2 py-1.5 text-xs"
+                >
+                  <Layers className="w-3.5 h-3.5" />
                 </button>
               </StudioTooltip>
               <StudioTooltip
@@ -697,7 +1027,7 @@ export const BoardEditorView: React.FC<Props> = ({
                   className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:text-rose-400 px-2.5 py-1.5 text-xs"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  Limpiar
+                  <span className="hidden sm:inline">Limpiar</span>
                 </button>
               </StudioTooltip>
             </div>
@@ -711,13 +1041,13 @@ export const BoardEditorView: React.FC<Props> = ({
             onEditorCellAction={handleCellAction}
           />
 
-          <p className="text-xs text-[var(--text-muted)] text-center">
-            Haz clic o arrastra sobre el tablero para aplicar el pincel activo. Las líneas punteadas marcan zonas de inicio y ★ marca casillas de promoción.
+          <p className="text-xs text-[var(--text-muted)] text-center px-2">
+            Toca, haz clic o arrastra sobre el tablero para aplicar el pincel activo. Las líneas punteadas marcan zonas de inicio y ★ marca casillas de promoción.
           </p>
         </section>
 
         {/* Right Variant Metadata & Rules */}
-        <aside className="lg:col-span-3 space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+        <aside className="order-3 lg:col-span-3 space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <h3 className="text-sm font-semibold">Detalles y Reglas de Variante</h3>
 
           <div className="space-y-3">
@@ -830,7 +1160,7 @@ export const BoardEditorView: React.FC<Props> = ({
 
             <div className="border-t border-[var(--border-subtle)] pt-3 space-y-2">
               <span className="block text-[11px] text-[var(--text-muted)]">
-                Configuraciones Rápidas de Tablero (10)
+                Configuraciones Rápidas de Tablero ({BOARD_CONFIG_PRESETS.length})
               </span>
               <div className="flex gap-1.5">
                 <select
@@ -903,6 +1233,56 @@ export const BoardEditorView: React.FC<Props> = ({
                     );
                   })}
               </div>
+            </div>
+
+            {/* Live Material & Rules Balance Audit */}
+            <div className="border-t border-[var(--border-subtle)] pt-3 space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <Scale className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                  Auditoría de Balance
+                </span>
+                <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                  {balanceAudit.diff === 0
+                    ? 'Simétrico (0 cp)'
+                    : balanceAudit.diff > 0
+                      ? `+${balanceAudit.diff} cp Blancas`
+                      : `+${Math.abs(balanceAudit.diff)} cp Negras`}
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full overflow-hidden bg-stone-800 flex border border-[var(--border-subtle)]">
+                <div
+                  className="bg-stone-100 transition-all duration-300"
+                  style={{ width: `${balanceAudit.whitePct}%` }}
+                />
+                <div
+                  className="bg-stone-700 transition-all duration-300"
+                  style={{ width: `${100 - balanceAudit.whitePct}%` }}
+                />
+              </div>
+              <div className="flex justify-between text-[11px] font-mono-tabular text-[var(--text-muted)]">
+                <span>B: {balanceAudit.whiteCount} pzas · {balanceAudit.whiteMaterial} cp</span>
+                <span>N: {balanceAudit.blackCount} pzas · {balanceAudit.blackMaterial} cp</span>
+              </div>
+              <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                <span>Reyes: B({balanceAudit.whiteRoyals}) / N({balanceAudit.blackRoyals})</span>
+                <span>Especiales: {balanceAudit.specialCount}</span>
+              </div>
+              {balanceAudit.warnings.length > 0 ? (
+                <div className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+                  {balanceAudit.warnings.map((w, i) => (
+                    <div key={i} className="flex items-start gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                      <span>{w}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-300">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Tablero jugable y validado.</span>
+                </div>
+              )}
             </div>
           </div>
         </aside>
